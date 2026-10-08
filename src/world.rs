@@ -32,6 +32,11 @@ impl Obstacle {
         })
     }
 
+    /// Rectangle bounds in metres: [min_x, min_y, max_x, max_y].
+    pub fn bounds(&self) -> [f64; 4] {
+        [self.min_x, self.min_y, self.max_x, self.max_y]
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
     }
@@ -94,6 +99,15 @@ impl World {
             obstacles,
             sensor_range,
         })
+    }
+
+    pub fn obstacles(&self) -> &[Obstacle] {
+        &self.obstacles
+    }
+
+    /// Maximum front sensing distance in metres.
+    pub fn sensor_range(&self) -> f64 {
+        self.sensor_range
     }
 
     pub(crate) fn contains(&self, x: f64, y: f64) -> bool {

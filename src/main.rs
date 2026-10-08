@@ -1,11 +1,11 @@
-use robo_lang::{Obstacle, World, parse, simulate_in_world};
+use robo_lang::{Obstacle, World, parse, render_html, simulate_in_world};
 use std::{
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     process::ExitCode,
 };
 
-const HELP: &str = "Robo 0.1.0 — simulated robot programming language\n\nUsage: robo [options] <file.robo | ->\n\n  --check                 Validate syntax, bindings, and types without execution\n  --max-steps N           Execution step budget (default: 100000)\n  --obstacle X1 Y1 X2 Y2  Add a rectangle in metres (repeatable; X1<X2, Y1<Y2)\n  --sensor-range METRES   Maximum front sensing distance (default: 10)\n  -                       Read the program from stdin\n  -h, --help              Show this help\n  -V, --version           Show version\n\nUnits: move = metres, turn = counterclockwise degrees,\n       speed = metres/second, wait = simulated seconds.\nSuffixes: m, cm, s, ms, deg, m/s, cm/s.\n";
+const HELP: &str = "Robo 0.1.0 — simulated robot programming language\n\nUsage: robo [options] <file.robo | ->\n\n  --check                 Validate syntax, bindings, and types without execution\n  --html FILE             Export an offline HTML viewer (new file only)\n  --max-steps N           Execution step budget (default: 100000)\n  --obstacle X1 Y1 X2 Y2  Add a rectangle in metres (repeatable; X1<X2, Y1<Y2)\n  --sensor-range METRES   Maximum front sensing distance (default: 10)\n  -                       Read the program from stdin\n  -h, --help              Show this help\n  -V, --version           Show version\n\nUnits: move = metres, turn = counterclockwise degrees,\n       speed = metres/second, wait = simulated seconds.\nSuffixes: m, cm, s, ms, deg, m/s, cm/s.\n";
 
 fn main() -> ExitCode {
     match run() {
@@ -24,6 +24,7 @@ fn run() -> Result<(), String> {
     let mut obstacles = Vec::new();
     let mut sensor_range = 10.0;
     let mut path = None;
+    let mut html_path = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -35,6 +36,15 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--check" => check = true,
+            "--html" => {
+                let destination = args.next().ok_or("--html requires an output file path")?;
+                if destination.is_empty() || destination.starts_with('-') {
+                    return Err("--html requires an output file path".into());
+                }
+                if html_path.replace(destination).is_some() {
+                    return Err("--html may only be specified once".into());
+                }
+            }
             "--max-steps" => {
                 max_steps = args
                     .next()
@@ -76,6 +86,11 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    if check && html_path.is_some() {
+        return Err(
+            "--check cannot be combined with --html (visualization requires execution)".into(),
+        );
+    }
     let world = World::new(obstacles, sensor_range)
         .map_err(|error| format!("--sensor-range: {}", error.message))?;
     let path = path.ok_or_else(|| format!("missing input file\n{HELP}"))?;
@@ -94,6 +109,20 @@ fn run() -> Result<(), String> {
     }
     let simulation = simulate_in_world(&program, max_steps, &world)
         .map_err(|error| format!("{path}:{error}"))?;
+    if let Some(destination) = &html_path {
+        let html =
+            render_html(&simulation, &world, &path).map_err(|error| format!("{path}:{error}"))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| format!("{destination}: {error} (choose a new output path)"))?;
+        if let Err(error) = file.write_all(html.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(destination);
+            return Err(format!("{destination}: {error}"));
+        }
+    }
     for line in simulation.output {
         println!("{line}");
     }
@@ -107,5 +136,8 @@ fn run() -> Result<(), String> {
         clean(robot.elapsed),
         simulation.steps
     );
+    if let Some(destination) = html_path {
+        println!("html: {destination}");
+    }
     Ok(())
 }

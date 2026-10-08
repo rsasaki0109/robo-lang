@@ -1,0 +1,172 @@
+"""Optional browser checks; requires Playwright and a Chromium installation.
+
+Run after cargo build --release:
+    python3 scripts/test_viewer.py --screenshots target/viewer
+"""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from playwright.sync_api import sync_playwright
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--robo", default="target/release/robo")
+    parser.add_argument("--chromium", default=shutil.which("chromium") or shutil.which("google-chrome"))
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    binary = str(Path(args.robo).resolve())
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="robo-viewer-") as scratch, sync_playwright() as p:
+        options = {"headless": True, "args": ["--no-sandbox"]}
+        if args.chromium:
+            options["executable_path"] = args.chromium
+        browser = p.chromium.launch(**options)
+        failures, requests = [], []
+        pages = []
+
+        def load(name, source, flags=()):
+            destination = Path(scratch) / f"{name}.html"
+            input_path = str(source) if isinstance(source, Path) else "-"
+            stdin = None if isinstance(source, Path) else source
+            result = subprocess.run(
+                [binary, *flags, "--html", str(destination), input_path],
+                input=stdin, text=True, capture_output=True, check=True,
+            )
+            assert not result.stderr, result.stderr
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            page.on("request", lambda request: requests.append(request.url))
+            # Loading the HTML directly also verifies there are no network assets.
+            page.set_content(destination.read_text(), wait_until="load")
+            pages.append(page)
+            return page
+
+        def seek(page, index):
+            page.locator("#timeline").evaluate(
+                "(element, value) => { element.value = String(value); element.dispatchEvent(new Event('input')); }",
+                index,
+            )
+
+        def finite_geometry(page):
+            assert page.locator("#grid line").count() <= 60
+            assert page.evaluate("""() => [...document.querySelectorAll('svg *')].every(
+                element => [...element.attributes].every(attribute => !/NaN|Infinity/.test(attribute.value)))""")
+
+        wall = ("--obstacle", "2", "-1", "2.1", "1")
+        page = load("detour", Path("examples/visualization.robo"), wall)
+        data = json.loads(page.locator("#simulation-data").text_content())
+        assert len(data["frames"]) == 15
+        assert page.locator("#x").inner_text() == "3.000 m"
+        assert page.locator("#elapsed").inner_text() == "12.000 s"
+        assert page.locator("#obstacles rect").count() == 1
+        final_trail = page.locator("#trail").get_attribute("d")
+        assert final_trail.count("L") == 9
+        if args.screenshots:
+            page.screenshot(path=str(args.screenshots / "detour.png"), full_page=True)
+        page.get_by_role("button", name="先頭", exact=True).click()
+        assert page.locator("#distance").inner_text() == "2.000 m"
+        assert "L" not in page.locator("#trail").get_attribute("d")
+        assert page.locator("#previous").is_disabled()
+        page.get_by_role("button", name="進む", exact=True).click()
+        assert page.locator("#action").inner_text() == "speed(0.500m/s)"
+        page.get_by_role("button", name="戻る", exact=True).click()
+        assert page.locator("#timeline").input_value() == "0"
+        seek(page, 7)
+        assert page.locator("#x").inner_text() == "1.500 m"
+        assert page.locator("#distance").inner_text() == "0.500 m"
+        assert page.locator("#trail").get_attribute("d").count("L") == 6
+        seek(page, 8)
+        assert page.locator("#heading").inner_text() == "90.000 deg"
+        ray = page.locator("#sensor-ray")
+        assert float(ray.get_attribute("x1")) == float(ray.get_attribute("x2"))
+        assert float(ray.get_attribute("y2")) < float(ray.get_attribute("y1"))
+        assert "7行 1列" in page.locator("#source-location").inner_text()
+        page.locator("#timeline").press("Home")
+        assert page.locator("#timeline").input_value() == "0"
+        page.locator("#timeline").press("ArrowRight")
+        assert page.locator("#timeline").input_value() == "1"
+        page.locator("#timeline").press("End")
+        assert page.locator("#timeline").input_value() == "14"
+        finite_geometry(page)
+        print("PASS: states, source locations, trail, orientation, seeking, keyboard controls")
+
+        for toggle, group in [("#show-sensor", "#sensor"), ("#show-trail", "#trail")]:
+            page.locator(toggle).uncheck()
+            assert page.locator(group).get_attribute("visibility") == "hidden"
+            page.locator(toggle).check()
+            assert page.locator(group).get_attribute("visibility") == "visible"
+        print("PASS: sensor and trail visibility")
+
+        page.locator("#playback-speed").select_option("4")
+        page.get_by_role("button", name="再生", exact=True).click()
+        page.wait_for_function("() => Number(document.getElementById('timeline').value) > 0")
+        page.get_by_role("button", name="一時停止", exact=True).click()
+        paused = page.locator("#timeline").input_value()
+        page.wait_for_timeout(200)
+        assert page.locator("#timeline").input_value() == paused
+        seek(page, 13)
+        page.get_by_role("button", name="再生", exact=True).click()
+        page.wait_for_function("() => document.getElementById('timeline').value === '14'")
+        assert page.locator("#play").inner_text() == "再生"
+        assert page.locator("#next").is_disabled()
+        page.get_by_role("button", name="再生", exact=True).click()
+        assert page.locator("#timeline").input_value() == "0"
+        page.get_by_role("button", name="先頭", exact=True).click()
+        print("PASS: playback, pause, speed, end, restart")
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        seek(page, 14)
+        assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+        if args.screenshots:
+            page.screenshot(path=str(args.screenshots / "detour-mobile.png"), full_page=True)
+        print("PASS: mobile layout without horizontal overflow")
+
+        empty = load("empty", "")
+        assert empty.locator("#play").is_disabled()
+        assert empty.locator("#previous").is_disabled()
+        assert empty.locator("#next").is_disabled()
+        assert empty.locator("#log").inner_text() == "（出力なし）"
+        finite_geometry(empty)
+        print("PASS: empty program and disabled controls")
+
+        malicious = "</script><script>globalThis.pwned=1;</script><img src=x onerror=globalThis.pwned=2>__ROBO_DATA__ 日本語"
+        escaped = malicious.replace("\\", "\\\\").replace('"', '\\"')
+        hostile = load("hostile", f'print("{escaped}");')
+        assert hostile.locator("#log").inner_text() == malicious
+        assert hostile.evaluate("() => typeof globalThis.pwned") == "undefined"
+        assert hostile.locator("#log img, #log script").count() == 0
+        print("PASS: program output remains text, including script-like content")
+
+        huge = load("huge-coordinates", "speed(2m/s); move(1e308m); turn(90deg); move(1e308m);")
+        finite_geometry(huge)
+        assert huge.locator("#x").inner_text() == "1.000e+308 m"
+        huge_range = load("huge-range", "", ("--sensor-range", "1.7976931348623157e308"))
+        finite_geometry(huge_range)
+        assert math.isfinite(float(huge_range.locator("#sensor-ray").get_attribute("x2")))
+        print("PASS: extreme finite coordinates and sensor ranges")
+
+        negative = load("negative", "move(-2m); turn(-90deg); move(1m);", ("--obstacle", "-4", "-2", "-3", "0"))
+        assert negative.locator("#x").inner_text() == "-2.000 m"
+        assert negative.locator("#y").inner_text() == "-1.000 m"
+        assert negative.locator("#heading").inner_text() == "270.000 deg"
+        finite_geometry(negative)
+        print("PASS: reverse movement and negative world coordinates")
+
+        assert not failures, failures
+        assert not requests, requests
+        for page in pages:
+            page.close()
+        browser.close()
+        print("PASS: no JavaScript errors or network requests")
+
+
+if __name__ == "__main__":
+    main()

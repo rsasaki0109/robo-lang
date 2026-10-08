@@ -269,3 +269,153 @@ fn check_mode_validates_sensor_and_loop_types_without_simulation() {
             .contains("execution step limit exceeded")
     );
 }
+
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "robo-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn file(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn html_export_contains_executed_program_and_world() {
+    let scratch = Scratch::new();
+    let destination = scratch.file("viewer.html");
+    let output = stdin_run(
+        &["--html", &destination, "--obstacle", "2", "-1", "3", "1"],
+        "move(1m); print(distance_ahead());",
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("final: x=1.000 y=0.000"));
+    assert!(text.contains(&format!("html: {destination}")));
+    let html = std::fs::read_to_string(&destination).unwrap();
+    assert!(html.contains("\"obstacles\":[[2,-1,3,1]]"));
+    assert!(html.contains("\"step\":1,\"distance\":1}"));
+}
+
+#[test]
+fn html_export_does_not_overwrite_an_existing_output() {
+    let scratch = Scratch::new();
+    let destination = scratch.file("viewer.html");
+    std::fs::write(&destination, "existing content").unwrap();
+    let output = stdin_run(&["--html", &destination], "move(1m);");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("choose a new output path")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&destination).unwrap(),
+        "existing content"
+    );
+}
+
+#[test]
+fn html_export_cannot_overwrite_the_source_file() {
+    let scratch = Scratch::new();
+    let source_path = scratch.file("program.robo");
+    let source = "move(1m);";
+    std::fs::write(&source_path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &source_path, &source_path])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(std::fs::read_to_string(&source_path).unwrap(), source);
+}
+
+#[test]
+fn failed_programs_produce_no_html_or_success_output() {
+    let scratch = Scratch::new();
+    for (index, source) in ["move(missing);", "speed(0);", "move(3m);", "while true {}"]
+        .iter()
+        .enumerate()
+    {
+        let destination = scratch.file(&format!("failure-{index}.html"));
+        let output = stdin_run(
+            &[
+                "--html",
+                &destination,
+                "--obstacle",
+                "2",
+                "-1",
+                "3",
+                "1",
+                "--max-steps",
+                "10",
+            ],
+            source,
+        );
+        assert!(!output.status.success(), "accepted {source}");
+        assert!(output.stdout.is_empty());
+        assert!(!std::path::Path::new(&destination).exists());
+    }
+}
+
+#[test]
+fn html_and_check_mode_cannot_be_combined() {
+    let scratch = Scratch::new();
+    let destination = scratch.file("check.html");
+    let output = stdin_run(&["--check", "--html", &destination], "speed(0);");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--check cannot be combined with --html")
+    );
+    assert!(!std::path::Path::new(&destination).exists());
+}
+
+#[test]
+fn malformed_html_options_fail() {
+    for args in [
+        vec!["--html"],
+        vec!["--html", ""],
+        vec!["--html", "-"],
+        vec!["--html", "--check"],
+        vec!["--html", "a", "--html", "b"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn html_filesystem_errors_are_reported() {
+    let scratch = Scratch::new();
+    let destination = scratch.file("missing/viewer.html");
+    let output = stdin_run(&["--html", &destination], "");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains(&destination)
+    );
+}

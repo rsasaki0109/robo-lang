@@ -38,6 +38,27 @@ pub struct Simulation {
     pub robot: Robot,
     pub output: Vec<String>,
     pub steps: usize,
+    /// Initial state followed by one frame per successful robot command.
+    /// Recording frames does not consume the language's execution budget.
+    pub frames: Vec<Frame>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Start,
+    Move(f64),
+    Turn(f64),
+    Speed(f64),
+    Wait(f64),
+}
+
+/// State after an action, with its source location and execution step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub robot: Robot,
+    pub action: Action,
+    pub location: Option<Location>,
+    pub step: usize,
 }
 
 /// Execute a validated program with a statement/loop-iteration budget.
@@ -64,6 +85,12 @@ pub fn simulate_in_world(
             robot: Robot::default(),
             output: Vec::new(),
             steps: 0,
+            frames: vec![Frame {
+                robot: Robot::default(),
+                action: Action::Start,
+                location: None,
+                step: 0,
+            }],
         },
         scopes: vec![HashMap::new()],
         max_steps,
@@ -386,6 +413,18 @@ impl Runner<'_> {
             clean(robot.heading),
             clean(robot.elapsed)
         ));
+        self.result.frames.push(Frame {
+            robot: *robot,
+            action: match name {
+                "move" => Action::Move(value),
+                "turn" => Action::Turn(value),
+                "speed" => Action::Speed(value),
+                "wait" => Action::Wait(value),
+                _ => unreachable!(),
+            },
+            location: Some(location),
+            step: self.result.steps,
+        });
         Ok(())
     }
 }

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+  <title>Robo — Simulation</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0b1120; color: #e2e8f0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 32px; }
+    main { max-width: 1440px; margin: auto; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+    .eyebrow { color: #38bdf8; font-size: 12px; letter-spacing: .15em; font-weight: 700; }
+    h1 { font-size: 26px; margin: 7px 0 5px; overflow-wrap: anywhere; }
+    .subtle { color: #94a3b8; font-size: 13px; }
+    .badge { flex-shrink: 0; border: 1px solid #155e75; border-radius: 99px; padding: 8px 13px; color: #67e8f9; font-size: 12px; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; }
+    .card { background: #111b2e; border: 1px solid #25324a; border-radius: 16px; overflow: hidden; }
+    .card-head { padding: 17px 20px; border-bottom: 1px solid #25324a; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: #94a3b8; }
+    .legend span::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: var(--color); }
+    svg { width: 100%; height: auto; display: block; background: #0e1728; }
+    svg text { fill: #7890ad; font: 12px ui-monospace, monospace; }
+    .controls { padding: 20px; border-top: 1px solid #25324a; }
+    .timeline { display: flex; align-items: center; gap: 14px; margin-bottom: 17px; }
+    input[type=range] { flex: 1; min-width: 0; accent-color: #38bdf8; cursor: pointer; }
+    #frame-counter { font: 12px ui-monospace, monospace; white-space: nowrap; min-width: 62px; text-align: right; }
+    .buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    button, select { font: inherit; font-size: 13px; padding: 8px 12px; border: 1px solid #3a4b66; border-radius: 8px; color: #e2e8f0; background: #19263d; cursor: pointer; }
+    button:hover, select:hover { border-color: #38bdf8; }
+    button:disabled { opacity: .4; cursor: default; }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #38bdf8; outline-offset: 3px; }
+    #play { background: #38bdf8; border-color: #38bdf8; color: #082f49; min-width: 90px; font-weight: 700; }
+    .toggles { display: flex; flex-wrap: wrap; gap: 16px; margin: 17px 0 0; color: #94a3b8; font-size: 12px; }
+    .toggles label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+    input[type=checkbox] { accent-color: #38bdf8; }
+    aside { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .state { padding: 20px; }
+    .reading { display: flex; justify-content: space-between; gap: 12px; margin: 17px 0; font-size: 13px; }
+    .reading span { color: #94a3b8; }
+    .reading output { font-family: ui-monospace, monospace; }
+    #distance { color: #5eead4; }
+    .action { padding: 16px 20px; background: #13233a; border-top: 1px solid #25324a; }
+    #action { font: 14px ui-monospace, monospace; margin: 8px 0; color: #7dd3fc; overflow-wrap: anywhere; }
+    #source-location { font-size: 12px; color: #94a3b8; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.7 ui-monospace, monospace; margin: 0; padding: 16px 20px; max-height: 250px; overflow: auto; color: #a8b9d1; }
+    footer { padding: 18px 2px; line-height: 1.8; color: #7890ad; font-size: 12px; }
+    noscript { display: block; padding: 24px; color: #fbbf24; }
+    @media (max-width: 900px) { body { padding: 20px; } .layout { grid-template-columns: 1fr; } aside { display: grid; grid-template-columns: 1fr 1fr; align-items: start; } }
+    @media (max-width: 540px) { body { padding: 12px; } header { align-items: start; } h1 { font-size: 20px; } .badge { font-size: 10px; } aside { grid-template-columns: 1fr; } .card-head { flex-wrap: wrap; } .controls { padding: 14px; } svg text { font-size: 26px; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><div class="eyebrow">ROBO / SIMULATION</div><h1 id="title">ロボットの実行履歴</h1><div class="subtle">軌跡をたどり、センサーから動作を読み解く。</div></div>
+    <span class="badge">シミュレーション完了</span>
+  </header>
+  <noscript>実行履歴の表示にはブラウザのJavaScriptを有効にしてください。</noscript>
+  <div class="layout">
+    <section class="card" aria-label="シミュレーション">
+      <div class="card-head"><h2>2Dワールド</h2><div class="legend"><span style="--color:#fb923c">ロボット</span><span style="--color:#38bdf8">軌跡</span><span style="--color:#2dd4bf">前方センサー</span><span style="--color:#64748b">障害物</span></div></div>
+      <svg id="world" viewBox="0 0 1000 660" role="img" aria-label="ロボットの軌跡と障害物、前方距離センサー">
+        <defs><clipPath id="world-clip"><rect width="1000" height="660"/></clipPath></defs>
+        <g id="grid"></g>
+        <g clip-path="url(#world-clip)">
+          <g id="obstacles"></g>
+          <path id="trail" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+          <g id="sensor"><line id="sensor-ray" stroke="#2dd4bf" stroke-width="2" stroke-dasharray="7 5"/><circle id="sensor-end" r="4" fill="#2dd4bf"/></g>
+          <circle id="origin" r="4" fill="#94a3b8"/>
+          <g id="robot"><circle r="10" fill="#fb923c" stroke="#fed7aa" stroke-width="2"/><path d="M 0 0 L 28 0 M 22 -5 L 28 0 L 22 5" fill="none" stroke="#fed7aa" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+        </g>
+      </svg>
+      <div class="controls">
+        <div class="timeline"><input id="timeline" type="range" min="0" max="0" value="0" step="1" aria-label="実行履歴の位置"><output id="frame-counter">0 / 0</output></div>
+        <div class="buttons"><button id="play" type="button">再生</button><button id="reset" type="button">先頭</button><button id="previous" type="button">戻る</button><button id="next" type="button">進む</button><select id="playback-speed" aria-label="再生速度"><option value="1">1倍速</option><option value="2">2倍速</option><option value="4">4倍速</option></select></div>
+        <div class="toggles"><label><input id="show-trail" type="checkbox" checked>軌跡を表示</label><label><input id="show-sensor" type="checkbox" checked>センサーを表示</label></div>
+      </div>
+    </section>
+    <aside>
+      <section class="card" aria-label="現在の状態">
+        <div class="state"><h2>現在の状態</h2>
+          <div class="reading"><span>X座標</span><output id="x"></output></div>
+          <div class="reading"><span>Y座標</span><output id="y"></output></div>
+          <div class="reading"><span>向き</span><output id="heading"></output></div>
+          <div class="reading"><span>速度</span><output id="speed"></output></div>
+          <div class="reading"><span>経過時間</span><output id="elapsed"></output></div>
+          <div class="reading"><span>前方距離</span><output id="distance"></output></div>
+        </div>
+        <div class="action"><span class="subtle">選択した操作</span><div id="action"></div><div id="source-location"></div></div>
+      </section>
+      <section class="card"><div class="card-head"><h2>プログラム出力（全体）</h2></div><pre id="log" tabindex="0" aria-label="プログラム出力"></pre></section>
+    </aside>
+  </div>
+  <footer>座標・距離はメートル。0度は右（+X）、90度は上（+Y）。ロボットは点、前方センサーは一本の直線で計測します。<br>1操作ずつ状態を切り替えて再生します。画面外のセンサー線は表示範囲で切り取ります。計測値は右側で確認できます。</footer>
+</main>
+<script id="simulation-data" type="application/json">__ROBO_DATA__</script>
+<script>
+"use strict";
+(() => {
+  const data = JSON.parse(document.getElementById("simulation-data").textContent);
+  const $ = id => document.getElementById(id);
+  $("title").textContent = data.title;
+  document.title = `${data.title} — Robo`;
+  $("log").textContent = data.output.join("\n") || "（出力なし）";
+  const last = data.frames.length - 1;
+  const timeline = $("timeline");
+  timeline.max = String(last);
+  let index = last;
+  let animation = null;
+  let previousTime = 0;
+  let playing = false;
+  // Normalize first so even very large finite coordinates remain drawable.
+  let magnitude = 1;
+  for (const f of data.frames) magnitude = Math.max(magnitude, Math.abs(f.x), Math.abs(f.y));
+  for (const bounds of data.obstacles) for (const v of bounds) magnitude = Math.max(magnitude, Math.abs(v));
+  let minX = 0, maxX = 0, minY = 0, maxY = 0;
+  function include(x, y) {
+    minX = Math.min(minX, x / magnitude); maxX = Math.max(maxX, x / magnitude);
+    minY = Math.min(minY, y / magnitude); maxY = Math.max(maxY, y / magnitude);
+  }
+  for (const f of data.frames) include(f.x, f.y);
+  for (const b of data.obstacles) { include(b[0], b[1]); include(b[2], b[3]); }
+  const spanX = Math.max(maxX - minX, 2 / magnitude);
+  const spanY = Math.max(maxY - minY, 2 / magnitude);
+  const scale = Math.min(876 / spanX, 536 / spanY);
+  const centerX = (minX + maxX) / 2, centerY = (minY + maxY) / 2;
+  const project = (x, y) => [500 + (x - centerX) * scale, 330 - (y - centerY) * scale];
+  const point = (x, y) => project(x / magnitude, y / magnitude);
+  const number = v => {
+    if (v === 0) return "0.000";
+    if (Math.abs(v) >= 10000 || Math.abs(v) < 0.001) return v.toExponential(3);
+    return v.toFixed(3);
+  };
+  function svgElement(name, attributes, parent) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+    parent.appendChild(element);
+    return element;
+  }
+  function gridStep(span) {
+    const rough = span / 8;
+    const power = 10 ** Math.floor(Math.log10(rough));
+    const relative = rough / power;
+    return (relative <= 1 ? 1 : relative <= 2 ? 2 : relative <= 5 ? 5 : 10) * power;
+  }
+  const tick = gridStep(Math.max(spanX, spanY));
+  const left = centerX - 500 / scale, bottom = centerY - 330 / scale;
+  // The pixel span bounds the number of grid lines, regardless of input scale.
+  for (let n = 0; n < 30; n++) {
+    const v = (Math.ceil(left / tick) + n) * tick;
+    const [x] = project(v, 0);
+    if (x > 1000) break;
+    svgElement("line", {x1:x, x2:x, y1:0, y2:660, stroke:v === 0 ? "#3a4c68" : "#1d2b43"}, $("grid"));
+    const label = v * magnitude;
+    if (Number.isFinite(label)) svgElement("text", {x:x + 5, y:645}, $("grid")).textContent = number(label);
+  }
+  for (let n = 0; n < 30; n++) {
+    const v = (Math.ceil(bottom / tick) + n) * tick;
+    const [, y] = project(0, v);
+    if (y < 0) break;
+    svgElement("line", {x1:0, x2:1000, y1:y, y2:y, stroke:v === 0 ? "#3a4c68" : "#1d2b43"}, $("grid"));
+    const label = v * magnitude;
+    if (Number.isFinite(label)) svgElement("text", {x:10, y:y - 6}, $("grid")).textContent = number(label);
+  }
+  for (const b of data.obstacles) {
+    const [x, top] = point(b[0], b[3]), [right, bottom] = point(b[2], b[1]);
+    svgElement("rect", {x, y:top, width:right - x, height:bottom - top, fill:"#35445c", stroke:"#71839f", "stroke-width":1.5}, $("obstacles"));
+  }
+  const [originX, originY] = point(0, 0);
+  $("origin").setAttribute("cx", originX); $("origin").setAttribute("cy", originY);
+  const pathParts = [], offsets = [];
+  let length = 0;
+  for (let i = 0; i <= last; i++) {
+    const f = data.frames[i];
+    if (i === 0 || f.action === "move") {
+      const [x, y] = point(f.x, f.y);
+      const part = `${i === 0 ? "M" : "L"}${x.toFixed(4)} ${y.toFixed(4)} `;
+      pathParts.push(part); length += part.length;
+    }
+    offsets.push(length);
+  }
+  const fullPath = pathParts.join("");
+  function direction(heading) {
+    if (heading === 0) return [1, 0]; if (heading === 90) return [0, 1];
+    if (heading === 180) return [-1, 0]; if (heading === 270) return [0, -1];
+    return [Math.cos(heading * Math.PI / 180), Math.sin(heading * Math.PI / 180)];
+  }
+  function draw() {
+    const f = data.frames[index], [x, y] = point(f.x, f.y);
+    timeline.value = String(index);
+    $("frame-counter").textContent = `${index} / ${last}`;
+    timeline.setAttribute("aria-valuetext", `操作 ${index} / ${last}`);
+    $("robot").setAttribute("transform", `translate(${x} ${y}) rotate(${-f.heading})`);
+    $("trail").setAttribute("d", fullPath.slice(0, offsets[index]));
+    const [dx, dy] = direction(f.heading);
+    // Bound the drawn segment before projection; a huge sensor range may
+    // otherwise overflow pixel coordinates even with finite world values.
+    const rayLength = Math.min(f.distance / magnitude, 2000 / scale);
+    const [endX, endY] = project(f.x / magnitude + rayLength * dx, f.y / magnitude + rayLength * dy);
+    for (const [key, value] of Object.entries({x1:x, y1:y, x2:endX, y2:endY})) $("sensor-ray").setAttribute(key, value);
+    $("sensor-end").setAttribute("cx", endX); $("sensor-end").setAttribute("cy", endY);
+    for (const [id, value, unit] of [["x",f.x,"m"], ["y",f.y,"m"], ["heading",f.heading,"deg"], ["speed",f.speed,"m/s"], ["elapsed",f.elapsed,"s"], ["distance",f.distance,"m"]]) $(id).textContent = `${number(value)} ${unit}`;
+    const unit = {move:"m", turn:"deg", speed:"m/s", wait:"s"}[f.action];
+    $("action").textContent = f.action === "start" ? "開始" : `${f.action}(${number(f.value)}${unit})`;
+    $("source-location").textContent = f.line ? `${f.line}行 ${f.column}列 · 実行ステップ ${f.step} / ${data.steps}` : `初期状態 · 全 ${data.steps} ステップ`;
+    $("previous").disabled = index === 0;
+    $("next").disabled = index === last;
+    $("play").disabled = last === 0;
+  }
+  function pause() {
+    playing = false;
+    if (animation !== null) cancelAnimationFrame(animation);
+    animation = null; previousTime = 0;
+    $("play").textContent = "再生";
+  }
+  function advance(time) {
+    if (!playing) return;
+    if (!previousTime) previousTime = time;
+    if (time - previousTime >= 350 / Number($("playback-speed").value)) {
+      index = Math.min(index + 1, last); previousTime = time; draw();
+      if (index === last) { pause(); return; }
+    }
+    animation = requestAnimationFrame(advance);
+  }
+  $("play").addEventListener("click", () => {
+    if (playing) { pause(); return; }
+    if (index === last) index = 0;
+    playing = true; draw(); $("play").textContent = "一時停止";
+    animation = requestAnimationFrame(advance);
+  });
+  $("reset").addEventListener("click", () => { pause(); index = 0; draw(); });
+  $("previous").addEventListener("click", () => { pause(); index = Math.max(0, index - 1); draw(); });
+  $("next").addEventListener("click", () => { pause(); index = Math.min(last, index + 1); draw(); });
+  timeline.addEventListener("input", () => { pause(); index = Number(timeline.value); draw(); });
+  for (const [checkbox, group] of [["show-trail", "trail"], ["show-sensor", "sensor"]]) $(checkbox).addEventListener("change", () => $(group).setAttribute("visibility", $(checkbox).checked ? "visible" : "hidden"));
+  draw();
+})();
+</script>
+</body>
+</html>

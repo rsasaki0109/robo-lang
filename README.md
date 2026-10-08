@@ -38,6 +38,7 @@ cargo run --locked --offline -- examples/adaptive.robo
 cargo run --locked --offline -- examples/functions.robo
 cargo run --locked --offline -- examples/units.robo
 cargo run --locked --offline -- --obstacle 2 -1 2.1 1 examples/sensors.robo
+cargo run --locked --offline -- --obstacle 2 -1 2.1 1 --html target/viewer.html examples/visualization.robo
 ```
 
 四角形の例の最後の出力は以下です。移動・旋回・待機ごとの状態も表示されます。
@@ -183,6 +184,26 @@ while distance_ahead() > 30cm {
 
 ロボットは大きさのない点として扱います。`move` は移動経路全体を検査し、後退や長い移動でも障害物を通り抜けません。境界への接触も衝突です。衝突した移動はエラーになり、障害物の手前で自動停止はしません。開始位置が障害物の内部や境界なら、実行開始時にエラーになります。
 
+## 実行履歴の可視化
+
+`--html FILE` を付けると、シミュレーションの結果をブラウザで開けるHTMLファイルに保存します。JavaScriptを有効にしたブラウザが必要です。HTMLだけで動き、外部ライブラリ・サーバー・ネットワーク接続は不要です。
+
+```bash
+cargo run --locked --offline -- --obstacle 2 -1 2.1 1 --html target/viewer.html examples/visualization.robo
+```
+
+生成された `target/viewer.html` をブラウザで開いてください。このサンプルはセンサーで壁の50cm手前まで近づき、あらかじめ決めた経路で上側を迂回します。障害物を自由に避ける経路探索ではなく、接近制御と可視化を試す例です。
+
+- 軌跡、障害物、ロボットの位置と向き、前方センサーを表示します。
+- 再生・一時停止・先頭・前後の操作への移動・スライダーで履歴をたどれます。再生速度は1倍・2倍・4倍です。
+- 選択した操作の位置・向き・速度・経過時間・前方距離と、ソースの行・列を表示します。
+- 軌跡とセンサーの表示を切り替えられます。画面外のセンサー線は切り取り、距離の値は表示します。
+- スマートフォンの画面幅にも対応します。プログラムの出力は全体のログとして表示します。
+
+開いた直後は最終状態を表示します。最終状態で再生を押すと先頭から始め、途中から再生した場合は選択位置から続けます。履歴は初期状態と、成功した `move`・`turn`・`speed`・`wait` の後の状態です。各操作を一定間隔で切り替える再生で、移動の途中を補間したり実時間に合わせて再現したりはしません。センサー値は選択した状態と同じ世界から計算します。履歴の記録は実行予算を消費しません。
+
+出力先の親ディレクトリは事前に用意してください。既存ファイルは上書きせず、別の出力名を指定すると保存できます。構文エラー・衝突・実行予算超過などで実行が失敗した場合はHTMLを生成しません。`--check` との併用はできません。標準入力のプログラムにも使えます。
+
 ## ユーザー定義関数
 
 処理を名前と引数でまとめて再利用できます。引数には `number`、`bool`、`distance`、`duration`、`angle`、`speed` の型を指定します。返す値がある場合は `->` の後に同じ型名のいずれかを指定します。
@@ -294,7 +315,16 @@ cargo test --locked --offline
 cargo build --release --locked --offline
 ```
 
-GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行を設定しています。
+GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化サンプルのHTML生成を設定しています。
+成功した実行の `robo-viewer` アーティファクトから、サンプルHTMLをダウンロードできます。保持期間は14日です。
+
+ブラウザでの操作確認は追加の検証です。PythonのPlaywrightとChromiumがある環境では、以下で再生・シーク・表示切り替え・画面幅・大きな座標・出力文字列の扱いを検証できます。このクラウド環境では両方を使用できます。Rustの通常のビルド・テストには不要です。
+
+```bash
+python3 scripts/test_viewer.py --screenshots target/viewer
+```
+
+Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/detour.png` と `target/viewer/detour-mobile.png` に保存します。
 
 - `src/lexer.rs`: トークン化と文字列・数値の解析
 - `src/parser.rs`: ASTの構築、構文・変数スコープの検査
@@ -302,11 +332,13 @@ GitHub Actionsでも同じチェックと四角形・関数・単位付き・セ
 - `src/types.rs`: 型と対応する物理量の計算規則
 - `src/builtins.rs`: 組み込みセンサーの型
 - `src/world.rs`: 障害物、前方距離の計測、移動経路の衝突判定
+- `src/viewer.rs`、`src/viewer.html`: 実行結果のHTML出力とブラウザでの再生
 - `src/main.rs`: ファイル・標準入力を扱うCLI
 - `tests/`: 言語仕様とCLIの統合テスト
-- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御のサンプル
+- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御、可視化のサンプル
+- `scripts/test_viewer.py`: 任意で実行するブラウザでの検証
 
-ライブラリからは `robo_lang::parse` と `robo_lang::simulate` を使用できます。`simulate` は座標、向き、速度、経過時間、出力ログ、ステップ数を返します。
+ライブラリからは `robo_lang::parse` と `robo_lang::simulate` を使用できます。`simulate` は座標、向き、速度、経過時間、出力ログ、ステップ数、操作ごとの `frames` を返します。各 `Frame` はロボット状態、`Action`、ソース位置、記録時点のステップ数を持ちます。
 
 ```rust
 let program = robo_lang::parse("move(2); turn(90); move(1);").unwrap();
@@ -326,4 +358,13 @@ let result = simulate_in_world(&program, 1000, &world).unwrap();
 assert_eq!(result.robot.x, 1.5);
 ```
 
-今後はシミュレーション状態の可視化、より多様なセンサーや動作モデル、実機用バックエンドへ拡張できます。
+同じ `World` と結果を `render_html` に渡すと、ライブラリからもHTMLを生成できます。タイトルにはソース名などを指定します。タイトルと出力はテキストとして扱い、HTMLとして実行しません。
+
+```rust
+let html = robo_lang::render_html(&result, &world, "approach.robo").unwrap();
+std::fs::write("approach.html", html).unwrap();
+```
+
+`World::obstacles()`、`World::sensor_range()`、`Obstacle::bounds()` で世界の設定も参照できます。履歴に合わせて、シミュレーションに使った世界を渡してください。
+
+今後はより多様なセンサーや動作モデル、実機用バックエンドへ拡張できます。

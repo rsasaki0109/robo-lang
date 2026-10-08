@@ -22,10 +22,12 @@ mod lexer;
 mod parser;
 mod runtime;
 mod types;
+mod viewer;
 mod world;
 
 pub use parser::{Program, parse};
-pub use runtime::{Robot, Simulation, simulate, simulate_in_world};
+pub use runtime::{Action, Frame, Robot, Simulation, simulate, simulate_in_world};
+pub use viewer::render_html;
 pub use world::{Obstacle, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,0 +1,17 @@
+// Run with: robo --obstacle 2 -1 2.1 1 --html target/viewer.html examples/visualization.robo
+// Approach using sensor feedback, then take a fixed detour around this wall.
+speed(50cm/s);
+while distance_ahead() > 50cm {
+    move(25cm);
+}
+turn(90deg);
+move(1.5m);
+turn(-90deg);
+move(1.5m);
+turn(-90deg);
+move(1.5m);
+turn(90deg);
+print("Wall bypass complete!");
+print(position_x());
+print(position_y());
+print(elapsed());
