@@ -1,6 +1,7 @@
 use crate::{
     Error, Location, Program,
     builtins::sensor_type,
+    generics::{self, TypeValidator},
     lexer::Kind,
     parser::{
         Access, Enumeration, Expr, ExprKind, Function, MatchArm, Place, Statement, StatementKind,
@@ -108,6 +109,8 @@ pub fn simulate_in_world(
         functions: &program.functions,
         structures: &program.structures,
         enumerations: &program.enumerations,
+        type_bindings: HashMap::new(),
+        type_validator: TypeValidator::new(program),
         call_depth: 0,
         execution_depth: 0,
         world,
@@ -124,6 +127,8 @@ struct Runner<'a> {
     functions: &'a BTreeMap<String, Function>,
     structures: &'a BTreeMap<String, Structure>,
     enumerations: &'a BTreeMap<String, Enumeration>,
+    type_bindings: HashMap<String, Type>,
+    type_validator: TypeValidator<'a>,
     call_depth: usize,
     execution_depth: usize,
     world: &'a World,
@@ -153,13 +158,13 @@ impl Runner<'_> {
         // Calls use a small frame instead of retaining all aggregate/arithmetic
         // temporaries throughout a recursive function invocation.
         let result = match &expr.kind {
-            ExprKind::Call(name, arguments) => {
-                self.call(name, arguments, expr.location).and_then(|value| {
+            ExprKind::Call(name, types, arguments) => self
+                .call(name, types, arguments, expr.location)
+                .and_then(|value| {
                     value.ok_or_else(|| {
                         Error::new(expr.location, "function does not return a value")
                     })
-                })
-            }
+                }),
             ExprKind::Binary(left, operator, right)
                 if !matches!(operator, Kind::And | Kind::Or) =>
             {
@@ -186,10 +191,10 @@ impl Runner<'_> {
             ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
             ExprKind::Text(value) => Value::Text(Rc::clone(value)),
-            ExprKind::Call(_, _) => unreachable!("calls are dispatched by eval"),
-            ExprKind::Variant(path) => {
+            ExprKind::Call(_, _, _) => unreachable!("calls are dispatched by eval"),
+            ExprKind::Variant(path, types) => {
                 self.tick(expr.location)?;
-                self.make_enum(path, &[], expr.location)?
+                self.make_enum(path, types, &[], expr.location)?
             }
             ExprKind::Variable(name) => self
                 .scopes
@@ -199,7 +204,9 @@ impl Runner<'_> {
                 .cloned()
                 .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'")))?,
             ExprKind::Array(elements) => self.eval_array(elements, expr.location)?,
-            ExprKind::Construct(name, fields) => self.eval_record(name, fields, expr.location)?,
+            ExprKind::Construct(name, types, fields) => {
+                self.eval_record(name, types, fields, expr.location)?
+            }
             ExprKind::Field(base, name) => {
                 let Value::Struct(record) = self.eval(base)? else {
                     unreachable!()
@@ -254,10 +261,12 @@ impl Runner<'_> {
     fn eval_record(
         &mut self,
         name: &str,
+        types: &[Type],
         fields: &[(String, Expr)],
         location: Location,
     ) -> Result<Value, Error> {
         self.tick(location)?;
+        let name = self.nominal_name(name, types, location)?;
         self.spend(location, fields.len())?;
         let mut values = BTreeMap::new();
         for (field, value) in fields {
@@ -265,7 +274,7 @@ impl Runner<'_> {
         }
         let cells = cells(values.values(), location)?;
         Ok(Value::Struct(Rc::new(StructValue {
-            name: name.into(),
+            name,
             fields: values,
             cells,
         })))
@@ -368,9 +377,51 @@ impl Runner<'_> {
         self.scopes.pop();
         result
     }
+    fn resolve_types(&mut self, types: &[Type], location: Location) -> Result<Vec<Type>, Error> {
+        types
+            .iter()
+            .map(|kind| {
+                let kind = kind.substitute(&self.type_bindings, location)?;
+                self.type_validator.validate(&kind, &[], location)?;
+                self.spend(location, kind.nodes())?;
+                Ok(kind)
+            })
+            .collect()
+    }
+    fn nominal_name(
+        &mut self,
+        name: &str,
+        types: &[Type],
+        location: Location,
+    ) -> Result<String, Error> {
+        let arguments = self.resolve_types(types, location)?;
+        let kind = generics::nominal(name, &arguments);
+        self.type_validator.validate(&kind, &[], location)?;
+        Ok(kind.name())
+    }
+    fn function_types(
+        &mut self,
+        function: &Function,
+        types: &[Type],
+        location: Location,
+    ) -> Result<HashMap<String, Type>, Error> {
+        let arguments = self.resolve_types(types, location)?;
+        let mapping = generics::bindings(&function.type_parameters, &arguments, location)?;
+        for kind in function
+            .parameters
+            .iter()
+            .map(|(_, kind)| kind)
+            .chain(std::iter::once(&function.return_type))
+        {
+            let kind = kind.substitute(&mapping, location)?;
+            self.type_validator.validate(&kind, &[], location)?;
+        }
+        Ok(mapping)
+    }
     fn call(
         &mut self,
         name: &str,
+        types: &[Type],
         arguments: &[Expr],
         location: Location,
     ) -> Result<Option<Value>, Error> {
@@ -409,12 +460,13 @@ impl Runner<'_> {
         }
         if let Some((enum_name, _)) = name.rsplit_once("::") {
             if self.enumerations.contains_key(enum_name) {
-                return self.make_enum(name, arguments, location).map(Some);
+                return self.make_enum(name, types, arguments, location).map(Some);
             }
         }
         if self.structures.contains_key(name) {
+            let name = self.nominal_name(name, types, location)?;
             return Ok(Some(Value::Struct(Rc::new(StructValue {
-                name: name.into(),
+                name,
                 fields: BTreeMap::new(),
                 cells: 1,
             }))));
@@ -426,6 +478,7 @@ impl Runner<'_> {
         let function = functions
             .get(name)
             .ok_or_else(|| Error::new(location, format!("unknown function '{name}'")))?;
+        let mapping = self.function_types(function, types, location)?;
         self.call_depth += 1;
         let result = (|| {
             let values = arguments
@@ -439,11 +492,13 @@ impl Runner<'_> {
                 .zip(values)
                 .collect();
             let caller_scopes = std::mem::replace(&mut self.scopes, vec![parameters]);
+            let caller_types = std::mem::replace(&mut self.type_bindings, mapping);
             let caller_source = self.source;
             self.source = function.source.as_deref();
             let result = self.run(&function.body);
             self.source = caller_source;
             self.scopes = caller_scopes;
+            self.type_bindings = caller_types;
             match result? {
                 Flow::Next => Ok(None),
                 Flow::Return(value) => Ok(value),
@@ -585,9 +640,12 @@ impl Runner<'_> {
     fn make_enum(
         &mut self,
         path: &str,
+        types: &[Type],
         arguments: &[Expr],
         location: Location,
     ) -> Result<Value, Error> {
+        let (name, variant) = path.rsplit_once("::").unwrap();
+        let path = format!("{}::{variant}", self.nominal_name(name, types, location)?);
         self.spend(location, arguments.len())?;
         let payload = arguments
             .iter()
@@ -595,7 +653,7 @@ impl Runner<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let cells = cells(payload.iter(), location)?;
         Ok(Value::Enum(Rc::new(EnumValue {
-            path: path.into(),
+            path,
             payload,
             cells,
         })))
@@ -606,7 +664,9 @@ impl Runner<'_> {
         };
         for arm in arms {
             self.tick(arm.location)?;
-            if arm.variant.as_ref().is_none_or(|path| path == &value.path) {
+            if arm.variant.as_ref().is_none_or(|path| {
+                path.rsplit_once("::").unwrap().1 == value.path.rsplit_once("::").unwrap().1
+            }) {
                 self.spend(arm.location, arm.bindings.len())?;
                 let bindings = arm
                     .bindings
@@ -651,8 +711,8 @@ impl Runner<'_> {
             StatementKind::Evaluate(expr) => {
                 self.eval(expr)?;
             }
-            StatementKind::Call(name, arguments) => {
-                self.call(name, arguments, statement.location)?;
+            StatementKind::Call(name, types, arguments) => {
+                self.call(name, types, arguments, statement.location)?;
             }
             StatementKind::Return(expr) => {
                 return Ok(Flow::Return(

@@ -837,3 +837,56 @@ fn check_mode_leaves_array_bounds_to_execution() {
             .contains("array index")
     );
 }
+
+#[test]
+fn check_mode_validates_generic_definitions_calls_and_concrete_type_arguments() {
+    for source in [
+        "fn bad<T>(value: T) -> T { return value + value; }",
+        "fn identity<T>(value: T) -> T { return value; } identity(1);",
+        "enum Option<T> { Some(T), None } let value: Option<number> = Option::<string>::None;",
+        "struct Box<T> { value: T } let box = Box::<number>(value: false);",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .starts_with("-:1:")
+        );
+    }
+    let source = "fn grow<T>(n: number) { if n > 0 { grow::<[T]>(n - 1); } } grow::<number>(33);";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let output = stdin_run(&[], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("aggregate type nesting exceeds 32")
+    );
+}
+
+#[test]
+fn generic_example_checks_runs_and_exports_concrete_type_names() {
+    let path = format!("{}/examples/generics.robo", env!("CARGO_MANIFEST_DIR"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{:?}", check.stderr);
+    let scratch = Scratch::new();
+    let destination = scratch.file("generics.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &destination, &path])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Option<distance>::None"));
+    assert!(text.contains("Box<distance>(value: 0.5m)"));
+    assert!(text.contains("final: x=0.500 y=0.000 heading=0.000 time=0.500"));
+    let html = std::fs::read_to_string(destination).unwrap();
+    assert!(html.contains("Option\\u003cstring\\u003e::Some"));
+    assert!(html.contains("no tasks"));
+}

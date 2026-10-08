@@ -67,6 +67,11 @@ jobs:
           ./target/release/robo --html target/history.html examples/history.robo
           ./target/release/robo --obstacle 1 -1 1.1 1 examples/history.robo
           test -s target/history.html
+      - name: Check and run generic definitions
+        run: |
+          ./target/release/robo --check examples/generics.robo
+          ./target/release/robo --html target/generics.html examples/generics.robo
+          test -s target/generics.html
       - name: Upload sample viewer
         uses: actions/upload-artifact@v4
         with:
@@ -79,5 +84,6 @@ jobs:
             target/strings.html
             target/tasks.html
             target/history.html
+            target/generics.html
           if-no-files-found: error
           retention-days: 14

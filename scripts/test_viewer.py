@@ -256,6 +256,25 @@ def main():
             history.screenshot(path=str(args.screenshots / "history.png"), full_page=True)
         print("PASS: growing sensor history, copied snapshots, and popped return steps preserve playback")
 
+        generics = load("generics", Path("examples/generics.robo"))
+        assert generics.locator("#x").inner_text() == "0.500 m"
+        assert generics.locator("#elapsed").inner_text() == "0.500 s"
+        log = generics.locator("#log").inner_text()
+        assert 'Box<string>(value: "R-01 🤖")' in log
+        assert 'Option<string>::Some("ready")' in log
+        assert "Option<distance>::None" in log and "no tasks" in log
+        assert "Box<distance>(value: 0.5m)" in log
+        generic_data = json.loads(generics.locator("#simulation-data").text_content())
+        assert len(generic_data["frames"]) == 2
+        seek(generics, 0)
+        assert generics.locator("#x").inner_text() == "0.000 m"
+        seek(generics, 1)
+        assert generics.locator("#action").inner_text() == "move(0.500m)"
+        finite_geometry(generics)
+        if args.screenshots:
+            generics.screenshot(path=str(args.screenshots / "generics.png"), full_page=True)
+        print("PASS: concrete generic type names, empty Option fallback, and robot playback")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

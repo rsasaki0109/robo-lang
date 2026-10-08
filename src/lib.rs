@@ -71,8 +71,23 @@
 //! assert_eq!(robo_lang::simulate(&program, 1000)?.output.last().unwrap(), "0.5m");
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! Generic definitions preserve the selected type across calls and matches:
+//! ```
+//! let program = robo_lang::parse(
+//!     "enum Option<T> { Some(T), None }
+//!      fn identity<T>(value: T) -> T { return value; }
+//!      let reading = identity::<Option<distance>>(Option::<distance>::Some(50cm));
+//!      match reading {
+//!          Option::Some(value) => { move(value); },
+//!          Option::None => {},
+//!      }"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.5);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
+mod generics;
 mod lexer;
 mod modules;
 mod parser;

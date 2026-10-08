@@ -43,6 +43,7 @@ cargo run --locked --offline -- examples/route.robo
 cargo run --locked --offline -- examples/strings.robo
 cargo run --locked --offline -- examples/tasks.robo
 cargo run --locked --offline -- examples/history.robo
+cargo run --locked --offline -- examples/generics.robo
 ```
 
 四角形の例の最後の出力は以下です。移動・旋回・待機ごとの状態も表示されます。
@@ -85,6 +86,7 @@ printf 'move(2); turn(90); move(1);\n' | ./target/release/robo -
 | 戻り値 | `fn double(x: number) -> number { return x * 2; }` | 計算結果を返す |
 | 構造体 | `struct Point { x: distance, y: distance }` | 名前と型を持つフィールドをまとめる |
 | enum | `enum State { Idle, Moving(distance) }` | 種類ごとに必要なデータを保持 |
+| ジェネリクス | `fn identity<T>(value: T) -> T { return value; }` | 型引数で関数・構造体・enumを再利用 |
 | パターン分岐 | `match state { State::Idle => {}, State::Moving(d) => { move(d); } }` | 全種類を検査して分岐 |
 | モジュール | `import "motion.robo" as motion;` | 別ファイルの関数・型を使う |
 | 配列 | `let route: [Point] = [Point(x: 1m, y: 0m)];` | 同じ型の値を順番に保持 |
@@ -324,6 +326,52 @@ cargo run -- --obstacle 2 -1 2.1 1 --html target/states.html examples/states.rob
 
 障害物がない場合は4秒で2メートル、上の配置では3秒で1.5メートル進みます。最後の状態はどちらも `State::Stopped` です。
 
+## ジェネリクス
+
+関数・構造体・enumに型パラメータを定義し、同じ定義を異なる型で使えます。`Option<T>` は値がある場合とない場合を表す、ユーザー定義のenumです。特別な組み込み型ではありません。
+
+```text
+enum Option<T> { Some(T), None }
+struct Box<T> { value: T }
+
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn last<T>(values: [T]) -> Option<T> {
+    let result: Option<T> = Option::<T>::None;
+    for value in values {
+        result = Option::<T>::Some(value);
+    }
+    return result;
+}
+
+print(identity::<number>(42));
+print(identity::<string>("R-01 🤖"));
+print(Box::<distance>(value: 50cm));
+let reading: Option<distance> = last::<distance>([25cm, 50cm]);
+match reading {
+    Option::Some(value) => { move(value); },
+    Option::None => { print("no reading"); },
+}
+print(last::<string>([])); // Option<string>::None
+```
+
+- 定義は `<T>`、複数なら `<T, U>`、型注釈は `Option<distance>` の形式です。値を作るときや関数を呼ぶときは `::<...>` で型引数を明示します。引数や戻り値の文脈からの型引数の推論、省略、既定値は未対応です。`Option::Some::<distance>(50cm)` の書き方も使えます。
+- `match` のパターンは `Option::Some(value)` のままです。対象の `Option<distance>` からデータの型を決め、すべての分岐の型と網羅性を検査します。
+- 数値・真偽値・文字列・物理量・構造体・enum・配列を型引数として渡せます。`Option<Option<number>>` や `[Box<string>]` も使えます。`Result<T, E>` のように複数の型パラメータを持つenumも定義できます。
+- 型引数は型の同一性に含まれます。`Option<number>` と `Option<string>` は異なる型で、代入・比較・配列要素・関数の引数でも取り違えるとエラーになります。フィールドやデータを持たない型にもこの規則を適用します。表示には `Box<distance>(value: 0.5m)` のように具体的な型を含めます。
+- 関数の本体は未使用でも定義時に検査します。`T` の値はコピー・代入・戻り値・表示・同じ型との等価比較に使え、`[T]` は通常の配列操作に使えます。`T` だけでは数値・文字列・真偽値などの性質は保証されないため、`value + value`、`move(value)`、`str(value)` などには使えません。トレイトや型パラメータの制約は未対応です。
+- 型パラメータは定義の中だけで有効です。関数の呼び出し元の型引数を、呼び出した関数へ明示して引き継げます。モジュールでは `library::identity::<string>("ready")`、`library::Option::<distance>::None`、`library::Box<number>` のように使います。同じファイルへのimportの別名でも型の同一性は保たれます。
+- 型パラメータ・型引数は各16個までです。型引数も含めて型の深さは32層、展開するひとつの型の構成要素は4,096個、具体的なジェネリック構造体・enumの異なる組み合わせは型検査・実行それぞれで512種類までです。関数は型ごとに本体を複製せず実行します。型引数を変える再帰呼び出しも実行時にこの上限を検査します。定義間の再帰的な型参照は、型引数を経由するものも含め未対応です。
+
+数値・文字列・距離に同じ関数を使い、空の配列を `Option::None` として扱う例は `examples/generics.robo` にあります。
+
+```bash
+cargo run -- --check examples/generics.robo
+cargo run -- --html target/generics.html examples/generics.robo
+```
+
 ## モジュール
 
 ファイルごとに構造体・enum・関数を分け、名前空間を通して使えます。
@@ -545,6 +593,8 @@ wait(travel_time(distance, pace));
 
 最終状態と操作ログは小数点以下3桁で表示します。内部計算は丸めずに行います。`steps` は実行した文、`repeat` の各反復、`while` の各条件評価、関数・センサーの各呼び出しの合計です。`while` の終了時の偽の条件評価も数えます。呼び出し文は文と呼び出しで2ステップを消費し、式の中の呼び出しも実行予算を消費します。関数・構造体・enumの定義そのものはステップを消費しません。配列・構造体・enumの生成には生成1回と各要素・フィールド・データ、データの表示・等価比較には値を構成するセル数に応じたステップを追加で数えます。フィールド・要素の代入では各アクセスと、更新する経路の各コンテナの要素数を数えます。空の繰り返しも実行予算を消費します。
 
+ジェネリック関数の呼び出しや構造体・enumの生成では、明示した型引数を具体化し、型の各構成要素も1ステップとして数えます。例えば `identity::<[[number]]>([])` の型引数は配列2層と数値型の3ステップです。型引数がない既存の呼び出しには追加しません。
+
 matchには文の1ステップに加え、選ばれた分岐までに検査した各パターンを1ステップ、データを取り出す各位置を1ステップとして数えます。`_` で捨てるデータも数えます。
 
 forには文の1ステップ、対象の式の通常の評価コスト、実際に開始した各反復の1ステップを数えます。空の本体も予算を消費します。文字列は先頭から一度だけ走査し、各Unicodeスカラー値の読み取りを反復のステップに含めます。`break` 以降の要素は巡回しません。
@@ -568,8 +618,8 @@ cargo test --locked --offline
 cargo build --release --locked --offline
 ```
 
-GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化・データ経路・モジュール分割・状態制御・作業ログ・作業巡回・計測履歴サンプルのHTML生成を設定しています。
-成功した実行の `robo-viewer` アーティファクトから、`viewer.html`、`route.html`、`modules.html`、`states.html`、`strings.html`、`tasks.html`、`history.html` をダウンロードできます。保持期間は14日です。
+GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化・データ経路・モジュール分割・状態制御・作業ログ・作業巡回・計測履歴・ジェネリクスのサンプルのHTML生成を設定しています。
+成功した実行の `robo-viewer` アーティファクトから、`viewer.html`、`route.html`、`modules.html`、`states.html`、`strings.html`、`tasks.html`、`history.html`、`generics.html` をダウンロードできます。保持期間は14日です。
 
 ブラウザでの操作確認は追加の検証です。PythonのPlaywrightとChromiumがある環境では、以下で再生・シーク・表示切り替え・画面幅・大きな座標・出力文字列の扱いを検証できます。このクラウド環境では両方を使用できます。Rustの通常のビルド・テストには不要です。
 
@@ -577,21 +627,22 @@ GitHub Actionsでも同じチェックと四角形・関数・単位付き・セ
 python3 scripts/test_viewer.py --screenshots target/viewer
 ```
 
-Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/` に迂回経路・スマートフォン表示・作業ログ・作業巡回・計測履歴の画像として保存します。
+Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/` に迂回経路・スマートフォン表示・作業ログ・作業巡回・計測履歴・ジェネリクスの画像として保存します。
 
 - `src/lexer.rs`: トークン化と文字列・数値の解析
 - `src/parser.rs`: 構文解析とASTの構築
 - `src/modules.rs`: ファイルの読み込み、import・名前空間の解決、モジュールの同一性と読み込み予算
 - `src/checker.rs`: 変数スコープ・関数・構造体・enum・配列・物理量の型検査、matchの網羅性
 - `src/runtime.rs`: 式と文の評価、実行予算、ロボット状態の更新
-- `src/types.rs`: 型と対応する物理量の計算規則
+- `src/types.rs`: 型・型引数の置換と対応する物理量の計算規則
+- `src/generics.rs`: 型パラメータの対応付け、型の展開・深さ・具体化数の検査
 - `src/text.rs`: UTF-8文字列のサイズ制限とUnicodeスカラー値の長さ
 - `src/builtins.rs`: 組み込みセンサーの型
 - `src/world.rs`: 障害物、前方距離の計測、移動経路の衝突判定
 - `src/viewer.rs`、`src/viewer.html`: 実行結果のHTML出力とブラウザでの再生
 - `src/main.rs`: ファイル・標準入力を扱うCLI
 - `tests/`: 言語仕様とCLIの統合テスト
-- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御、可視化、構造体・配列による経路、モジュール分割、enumによる状態制御、文字列による作業ログ、forによる作業巡回、計測履歴と帰還のサンプル
+- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御、可視化、構造体・配列による経路、モジュール分割、enumによる状態制御、文字列による作業ログ、forによる作業巡回、計測履歴と帰還、ジェネリック型と関数のサンプル
 - `scripts/test_viewer.py`: 任意で実行するブラウザでの検証
 
 ライブラリからは `robo_lang::parse` と `robo_lang::simulate` を使用できます。`simulate` は座標、向き、速度、経過時間、出力ログ、ステップ数、操作ごとの `frames` を返します。各 `Frame` はロボット状態、`Action`、ソース位置と任意のファイル名 `source`、記録時点のステップ数を持ちます。

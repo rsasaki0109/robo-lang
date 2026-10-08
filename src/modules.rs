@@ -297,6 +297,12 @@ impl Resolver<'_> {
     fn kind(&self, kind: &mut Type, location: Location) -> Result<(), Error> {
         match kind {
             Type::Named(name) => self.symbol(name, location)?,
+            Type::Applied(name, arguments) => {
+                self.symbol(name, location)?;
+                for kind in arguments {
+                    self.kind(kind, location)?;
+                }
+            }
             Type::Array(inner) => self.kind(inner, location)?,
             _ => (),
         }
@@ -304,15 +310,26 @@ impl Resolver<'_> {
     }
     fn expr(&self, expr: &mut Expr) -> Result<(), Error> {
         match &mut expr.kind {
-            ExprKind::Variant(name) => self.symbol(name, expr.location)?,
-            ExprKind::Call(name, arguments) => {
+            ExprKind::Variant(name, types) => {
                 self.symbol(name, expr.location)?;
+                for kind in types {
+                    self.kind(kind, expr.location)?;
+                }
+            }
+            ExprKind::Call(name, types, arguments) => {
+                self.symbol(name, expr.location)?;
+                for kind in types {
+                    self.kind(kind, expr.location)?;
+                }
                 for argument in arguments {
                     self.expr(argument)?;
                 }
             }
-            ExprKind::Construct(name, fields) => {
+            ExprKind::Construct(name, types, fields) => {
                 self.symbol(name, expr.location)?;
+                for kind in types {
+                    self.kind(kind, expr.location)?;
+                }
                 for (_, value) in fields {
                     self.expr(value)?;
                 }
@@ -374,8 +391,11 @@ impl Resolver<'_> {
                 StatementKind::Command(_, expr) | StatementKind::Evaluate(expr) => {
                     self.expr(expr)?
                 }
-                StatementKind::Call(name, arguments) => {
+                StatementKind::Call(name, types, arguments) => {
                     self.symbol(name, statement.location)?;
+                    for kind in types {
+                        self.kind(kind, statement.location)?;
+                    }
                     for argument in arguments {
                         self.expr(argument)?;
                     }

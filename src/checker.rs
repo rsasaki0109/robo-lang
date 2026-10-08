@@ -1,6 +1,7 @@
 use crate::{
     Error, Location,
-    builtins::sensor_type,
+    builtins::{is_builtin, sensor_type},
+    generics::{self, TypeValidator},
     lexer::Kind,
     parser::{Access, Expr, ExprKind, MatchArm, Program, Statement, StatementKind},
     types::Type,
@@ -8,7 +9,6 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn check(program: &Program) -> Result<(), Error> {
-    let mut depths = HashMap::new();
     for (name, enumeration) in &program.enumerations {
         if program.structures.contains_key(name) {
             return Err(Error::new(
@@ -18,33 +18,39 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
             .in_source(enumeration.source.as_deref()));
         }
     }
-    let definitions = program
-        .structures
-        .iter()
-        .map(|(name, d)| (name, d.location, d.source.as_deref()))
-        .chain(
-            program
-                .enumerations
-                .iter()
-                .map(|(name, d)| (name, d.location, d.source.as_deref())),
-        );
-    for (name, location, source) in definitions {
-        definition_depth(
-            &Type::Named(name.clone()),
-            program,
-            &mut depths,
-            &mut HashSet::new(),
-            0,
-            location,
-        )
-        .map_err(|e| e.in_source(source))?;
-    }
+    generics::check_cycles(program)?;
     let mut checker = Checker {
         program,
-        depths,
+        validator: TypeValidator::new(program),
+        type_parameters: Vec::new(),
         scopes: vec![HashMap::new()],
     };
+    for (name, definition) in &program.structures {
+        checker.type_parameters = definition.type_parameters.clone();
+        let arguments = definition
+            .type_parameters
+            .iter()
+            .cloned()
+            .map(Type::Parameter)
+            .collect::<Vec<_>>();
+        checker
+            .check_type(&generics::nominal(name, &arguments), definition.location)
+            .map_err(|e| e.in_source(definition.source.as_deref()))?;
+    }
+    for (name, definition) in &program.enumerations {
+        checker.type_parameters = definition.type_parameters.clone();
+        let arguments = definition
+            .type_parameters
+            .iter()
+            .cloned()
+            .map(Type::Parameter)
+            .collect::<Vec<_>>();
+        checker
+            .check_type(&generics::nominal(name, &arguments), definition.location)
+            .map_err(|e| e.in_source(definition.source.as_deref()))?;
+    }
     for (name, function) in &program.functions {
+        checker.type_parameters = function.type_parameters.clone();
         if program.structures.contains_key(name) {
             return Err(Error::new(
                 function.location,
@@ -68,10 +74,12 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
             .check_type(&function.return_type, function.location)
             .map_err(|e| e.in_source(function.source.as_deref()))?;
     }
+    checker.type_parameters.clear();
     checker
         .validate(&program.statements, None, 0)
         .map_err(|e| e.in_source(program.source.as_deref()))?;
     for (name, function) in &program.functions {
+        checker.type_parameters = function.type_parameters.clone();
         checker.scopes = vec![function.parameters.iter().cloned().collect()];
         let returns = checker
             .validate(&function.body, Some(&function.return_type), 0)
@@ -87,119 +95,17 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
     Ok(())
 }
 
-// Memoizing nominal types prevents repeated DAG expansion; the nesting guard
-// bounds recursion even for very long chains of forward type declarations.
-fn definition_depth(
-    kind: &Type,
-    program: &Program,
-    cache: &mut HashMap<String, usize>,
-    visiting: &mut HashSet<String>,
-    level: usize,
-    location: Location,
-) -> Result<usize, Error> {
-    let depth = match kind {
-        Type::Array(inner) => {
-            if level >= 32 {
-                return Err(Error::new(location, "aggregate type nesting exceeds 32"));
-            }
-            1 + definition_depth(inner, program, cache, visiting, level + 1, location)?
-        }
-        Type::Named(name) => {
-            if visiting.contains(name) {
-                return Err(Error::new(
-                    location,
-                    format!(
-                        "recursive {} type '{name}' is not supported",
-                        if program.enumerations.contains_key(name) {
-                            "enum"
-                        } else {
-                            "struct"
-                        }
-                    ),
-                ));
-            }
-            if let Some(&depth) = cache.get(name) {
-                if level + depth > 32 {
-                    return Err(Error::new(location, "aggregate type nesting exceeds 32"));
-                }
-                return Ok(depth);
-            }
-            if level >= 32 {
-                return Err(Error::new(location, "aggregate type nesting exceeds 32"));
-            }
-            let record = program.structures.get(name);
-            let enumeration = program.enumerations.get(name);
-            let (definition_location, source) = if let Some(d) = record {
-                (d.location, d.source.as_deref())
-            } else if let Some(d) = enumeration {
-                (d.location, d.source.as_deref())
-            } else {
-                return Err(Error::new(location, format!("unknown type '{name}'")));
-            };
-            visiting.insert(name.clone());
-            let mut depth = 1;
-            let fields = record
-                .into_iter()
-                .flat_map(|d| d.fields.iter().map(|(_, kind)| kind))
-                .chain(
-                    enumeration
-                        .into_iter()
-                        .flat_map(|d| d.variants.values().flatten()),
-                );
-            for field_type in fields {
-                depth = depth.max(
-                    1 + definition_depth(
-                        field_type,
-                        program,
-                        cache,
-                        visiting,
-                        level + 1,
-                        definition_location,
-                    )
-                    .map_err(|e| e.in_source(source))?,
-                );
-            }
-            visiting.remove(name);
-            cache.insert(name.clone(), depth);
-            depth
-        }
-        _ => 0,
-    };
-    Ok(depth)
-}
-
 struct Checker<'a> {
     program: &'a Program,
-    depths: HashMap<String, usize>,
+    validator: TypeValidator<'a>,
+    type_parameters: Vec<String>,
     scopes: Vec<HashMap<String, Type>>,
 }
 
 impl Checker<'_> {
-    fn check_type(&self, kind: &Type, location: Location) -> Result<(), Error> {
-        fn depth(
-            kind: &Type,
-            cache: &HashMap<String, usize>,
-            location: Location,
-            level: usize,
-        ) -> Result<usize, Error> {
-            let result = match kind {
-                Type::Array(inner) => {
-                    if level >= 32 {
-                        return Err(Error::new(location, "aggregate type nesting exceeds 32"));
-                    }
-                    1 + depth(inner, cache, location, level + 1)?
-                }
-                Type::Named(name) => *cache
-                    .get(name)
-                    .ok_or_else(|| Error::new(location, format!("unknown type '{name}'")))?,
-                _ => 0,
-            };
-            if result + level > 32 {
-                return Err(Error::new(location, "aggregate type nesting exceeds 32"));
-            }
-            Ok(result)
-        }
-        depth(kind, &self.depths, location, 0).map(|_| ())
+    fn check_type(&mut self, kind: &Type, location: Location) -> Result<(), Error> {
+        self.validator
+            .validate(kind, &self.type_parameters, location)
     }
 
     fn variable(&self, name: &str, location: Location) -> Result<Type, Error> {
@@ -212,23 +118,25 @@ impl Checker<'_> {
     }
 
     fn field(&self, kind: &Type, name: &str, location: Location) -> Result<Type, Error> {
-        let Type::Named(struct_name) = kind else {
+        let Some((struct_name, arguments)) = kind.nominal() else {
             return Err(Error::new(location, "field access requires a struct"));
         };
-        self.program
-            .structures
-            .get(struct_name)
-            .ok_or_else(|| {
-                Error::new(
-                    location,
-                    "field access requires a struct; use match to read an enum payload",
-                )
-            })?
+        let definition = self.program.structures.get(struct_name).ok_or_else(|| {
+            Error::new(
+                location,
+                "field access requires a struct; use match to read an enum payload",
+            )
+        })?;
+        let mapping = generics::bindings(&definition.type_parameters, arguments, location)?;
+        definition
             .fields
             .iter()
             .find(|(field, _)| field == name)
-            .map(|(_, kind)| kind.clone())
-            .ok_or_else(|| Error::new(location, format!("unknown field '{name}' in {struct_name}")))
+            .ok_or_else(|| {
+                Error::new(location, format!("unknown field '{name}' in {struct_name}"))
+            })?
+            .1
+            .substitute(&mapping, location)
     }
 
     fn validate(
@@ -341,8 +249,8 @@ impl Checker<'_> {
                         }
                     }
                 }
-                StatementKind::Call(name, arguments) => {
-                    self.call(name, arguments, statement.location)?;
+                StatementKind::Call(name, types, arguments) => {
+                    self.call(name, types, arguments, statement.location)?;
                 }
                 StatementKind::Evaluate(expr) => {
                     self.expr(expr, None)?;
@@ -384,7 +292,7 @@ impl Checker<'_> {
         loop_depth: usize,
     ) -> Result<bool, Error> {
         let kind = self.expr(expr, None)?;
-        let Type::Named(name) = &kind else {
+        let Some((name, types)) = kind.nominal() else {
             return Err(Error::new(expr.location, "match requires an enum value"));
         };
         let program = self.program;
@@ -401,8 +309,8 @@ impl Checker<'_> {
             }
             let mut bindings = HashMap::new();
             if let Some(path) = &arm.variant {
-                let (enum_name, payload) = enum_variant(program, path, arm.location)?;
-                require(&Type::Named(enum_name.into()), &kind, arm.location)?;
+                let (enum_type, payload) = enum_variant(program, path, types, arm.location)?;
+                require(&enum_type, &kind, arm.location)?;
                 if !seen.insert(path.rsplit_once("::").unwrap().1.to_owned()) {
                     return Err(Error::new(
                         arm.location,
@@ -470,18 +378,18 @@ impl Checker<'_> {
             ExprKind::Boolean(_) => Type::Boolean,
             ExprKind::Text(_) => Type::String,
             ExprKind::Variable(name) => self.variable(name, expr.location)?,
-            ExprKind::Variant(path) => {
-                let (name, payload) = enum_variant(self.program, path, expr.location)?;
+            ExprKind::Variant(path, types) => {
+                let (kind, payload) = enum_variant(self.program, path, types, expr.location)?;
                 if !payload.is_empty() {
                     return Err(Error::new(
                         expr.location,
                         format!("variant '{path}' expects {} arguments", payload.len()),
                     ));
                 }
-                Type::Named(name.into())
+                kind
             }
-            ExprKind::Call(name, arguments) => {
-                let kind = self.call(name, arguments, expr.location)?;
+            ExprKind::Call(name, types, arguments) => {
+                let kind = self.call(name, types, arguments, expr.location)?;
                 if kind == Type::Void {
                     return Err(Error::new(
                         expr.location,
@@ -490,12 +398,14 @@ impl Checker<'_> {
                 }
                 kind
             }
-            ExprKind::Construct(name, fields) => {
+            ExprKind::Construct(name, types, fields) => {
                 let program = self.program;
                 let definition = program
                     .structures
                     .get(name)
                     .ok_or_else(|| Error::new(expr.location, format!("unknown struct '{name}'")))?;
+                let kind = generics::nominal(name, types);
+                self.check_type(&kind, expr.location)?;
                 let mut seen = HashSet::new();
                 for (field, value) in fields {
                     if !seen.insert(field) {
@@ -504,7 +414,7 @@ impl Checker<'_> {
                             format!("duplicate field '{field}'"),
                         ));
                     }
-                    let expected = self.field(&Type::Named(name.clone()), field, value.location)?;
+                    let expected = self.field(&kind, field, value.location)?;
                     self.expr(value, Some(&expected))?;
                 }
                 for (field, _) in &definition.fields {
@@ -515,7 +425,7 @@ impl Checker<'_> {
                         ));
                     }
                 }
-                Type::Named(name.clone())
+                kind
             }
             ExprKind::Array(elements) => {
                 let inner_expected = match expected {
@@ -637,7 +547,22 @@ impl Checker<'_> {
         Ok(kind)
     }
 
-    fn call(&mut self, name: &str, arguments: &[Expr], location: Location) -> Result<Type, Error> {
+    fn call(
+        &mut self,
+        name: &str,
+        types: &[Type],
+        arguments: &[Expr],
+        location: Location,
+    ) -> Result<Type, Error> {
+        if !types.is_empty() && is_builtin(name) {
+            return Err(Error::new(
+                location,
+                "built-ins do not accept type arguments",
+            ));
+        }
+        for kind in types {
+            self.check_type(kind, location)?;
+        }
         if let Some(kind) = sensor_type(name) {
             if !arguments.is_empty() {
                 return Err(Error::new(
@@ -714,7 +639,8 @@ impl Checker<'_> {
         let program = self.program;
         if let Some((enum_name, _)) = name.rsplit_once("::") {
             if program.enumerations.contains_key(enum_name) {
-                let (enum_name, payload) = enum_variant(program, name, location)?;
+                let (kind, payload) = enum_variant(program, name, types, location)?;
+                self.check_type(&kind, location)?;
                 if arguments.len() != payload.len() {
                     return Err(Error::new(
                         location,
@@ -726,9 +652,9 @@ impl Checker<'_> {
                     ));
                 }
                 for (argument, expected) in arguments.iter().zip(payload) {
-                    self.expr(argument, Some(expected))?;
+                    self.expr(argument, Some(&expected))?;
                 }
-                return Ok(Type::Named(enum_name.into()));
+                return Ok(kind);
             }
         }
         if program.enumerations.contains_key(name) {
@@ -744,7 +670,9 @@ impl Checker<'_> {
                     format!("struct '{name}' requires named fields"),
                 ));
             }
-            return Ok(Type::Named(name.into()));
+            let kind = generics::nominal(name, types);
+            self.check_type(&kind, location)?;
+            return Ok(kind);
         }
         let function = program
             .functions
@@ -760,30 +688,40 @@ impl Checker<'_> {
                 ),
             ));
         }
+        let mapping = generics::bindings(&function.type_parameters, types, location)?;
         for (argument, (_, expected)) in arguments.iter().zip(&function.parameters) {
-            self.expr(argument, Some(expected))?;
+            let expected = expected.substitute(&mapping, location)?;
+            self.expr(argument, Some(&expected))?;
         }
-        Ok(function.return_type.clone())
+        let kind = function.return_type.substitute(&mapping, location)?;
+        self.check_type(&kind, location)?;
+        Ok(kind)
     }
 }
 
-fn enum_variant<'a>(
-    program: &'a Program,
+fn enum_variant(
+    program: &Program,
     path: &str,
+    types: &[Type],
     location: Location,
-) -> Result<(&'a str, &'a [Type]), Error> {
+) -> Result<(Type, Vec<Type>), Error> {
     let (name, variant) = path
         .rsplit_once("::")
         .ok_or_else(|| Error::new(location, "expected Enum::Variant pattern"))?;
-    let (name, definition) = program
+    let definition = program
         .enumerations
-        .get_key_value(name)
+        .get(name)
         .ok_or_else(|| Error::new(location, format!("unknown enum '{name}'")))?;
+    let mapping = generics::bindings(&definition.type_parameters, types, location)?;
     let payload = definition
         .variants
         .get(variant)
         .ok_or_else(|| Error::new(location, format!("unknown variant '{variant}' in {name}")))?;
-    Ok((name, payload))
+    let payload = payload
+        .iter()
+        .map(|kind| kind.substitute(&mapping, location))
+        .collect::<Result<_, _>>()?;
+    Ok((generics::nominal(name, types), payload))
 }
 
 fn require(actual: &Type, expected: &Type, location: Location) -> Result<(), Error> {

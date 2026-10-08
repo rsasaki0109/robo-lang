@@ -1,0 +1,38 @@
+// The same types and functions work with numbers, strings, and robot units.
+enum Option<T> { Some(T), None }
+struct Box<T> { value: T }
+
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn wrap<T>(value: T) -> Box<T> {
+    return Box::<T>(value: identity::<T>(value));
+}
+
+fn last<T>(values: [T]) -> Option<T> {
+    let result: Option<T> = Option::<T>::None;
+    for value in values {
+        result = Option::<T>::Some(value);
+    }
+    return result;
+}
+
+fn unwrap_or<T>(value: Option<T>, fallback: T) -> T {
+    match value {
+        Option::Some(item) => { return item; },
+        Option::None => { return fallback; },
+    }
+}
+
+print(identity::<number>(42));
+print(wrap::<string>("R-01 🤖"));
+print(last::<number>([1, 2, 3]));
+print(last::<string>(["start", "ready"]));
+print(last::<distance>([]));
+print(unwrap_or::<string>(last::<string>([]), "no tasks"));
+
+// Option handles the empty case before passing a distance to the robot.
+let step = unwrap_or::<distance>(last::<distance>([25cm, 50cm]), 0m);
+move(step);
+print(wrap::<distance>(position_x()));

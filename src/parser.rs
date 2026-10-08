@@ -21,6 +21,7 @@ pub struct Program {
 pub(crate) struct Structure {
     pub source: Option<String>,
     pub location: Location,
+    pub type_parameters: Vec<String>,
     pub fields: Vec<(String, Type)>,
 }
 
@@ -28,6 +29,7 @@ pub(crate) struct Structure {
 pub(crate) struct Enumeration {
     pub source: Option<String>,
     pub location: Location,
+    pub type_parameters: Vec<String>,
     pub variants: BTreeMap<String, Vec<Type>>,
 }
 
@@ -56,6 +58,7 @@ pub(crate) enum Access {
 pub(crate) struct Function {
     pub source: Option<String>,
     pub location: Location,
+    pub type_parameters: Vec<String>,
     pub parameters: Vec<(String, Type)>,
     pub return_type: Type,
     pub body: Vec<Statement>,
@@ -79,7 +82,7 @@ pub(crate) enum StatementKind {
     If(Expr, Vec<Statement>, Vec<Statement>),
     Match(Expr, Vec<MatchArm>),
     Command(String, Expr),
-    Call(String, Vec<Expr>),
+    Call(String, Vec<Type>, Vec<Expr>),
     Evaluate(Expr),
     Return(Option<Expr>),
 }
@@ -119,9 +122,9 @@ pub(crate) enum ExprKind {
     Boolean(bool),
     Text(Rc<TextValue>),
     Variable(String),
-    Variant(String),
-    Call(String, Vec<Expr>),
-    Construct(String, Vec<(String, Expr)>),
+    Variant(String, Vec<Type>),
+    Call(String, Vec<Type>, Vec<Expr>),
+    Construct(String, Vec<Type>, Vec<(String, Expr)>),
     Array(Vec<Expr>),
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
@@ -160,6 +163,7 @@ pub(crate) fn parse_module(source: &str) -> Result<ParsedModule, Error> {
     let mut parser = Parser {
         tokens: lex(source)?,
         cursor: 0,
+        active_parameters: Vec::new(),
     };
     let tokens = parser.tokens.len() - 1;
     let mut imports = Vec::new();
@@ -235,6 +239,7 @@ pub(crate) fn parse_module(source: &str) -> Result<ParsedModule, Error> {
 struct Parser {
     tokens: Vec<Token>,
     cursor: usize,
+    active_parameters: Vec<String>,
 }
 
 impl Parser {
@@ -300,6 +305,91 @@ impl Parser {
         }
         Ok(name)
     }
+    fn generic_parameters(&mut self) -> Result<Vec<String>, Error> {
+        if self.peek().kind != Kind::Less {
+            return Ok(Vec::new());
+        }
+        let location = self.take().location;
+        let mut names = Vec::new();
+        loop {
+            let name = self.name()?;
+            if is_builtin(&name)
+                || matches!(
+                    name.as_str(),
+                    "number" | "bool" | "string" | "distance" | "duration" | "angle"
+                )
+            {
+                return Err(Error::new(
+                    location,
+                    "type parameter conflicts with a built-in name",
+                ));
+            }
+            if names.contains(&name) {
+                return Err(Error::new(
+                    location,
+                    format!("duplicate type parameter '{name}'"),
+                ));
+            }
+            names.push(name);
+            if names.len() > 16 {
+                return Err(Error::new(
+                    location,
+                    "definition exceeds 16 type parameters",
+                ));
+            }
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.take();
+            if self.peek().kind == Kind::Greater {
+                break;
+            }
+        }
+        self.expect(Kind::Greater, "'>'")?;
+        Ok(names)
+    }
+    fn type_arguments(&mut self, depth: usize) -> Result<Vec<Type>, Error> {
+        let location = self.peek().location;
+        self.expect(Kind::Less, "'<'")?;
+        let mut arguments = Vec::new();
+        loop {
+            arguments.push(self.type_name(depth)?);
+            if arguments.len() > 16 {
+                return Err(Error::new(
+                    location,
+                    "application exceeds 16 type arguments",
+                ));
+            }
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.take();
+            if self.peek().kind == Kind::Greater {
+                break;
+            }
+        }
+        self.expect(Kind::Greater, "'>'")?;
+        Ok(arguments)
+    }
+    fn value_path(&mut self, mut name: String) -> Result<(String, Vec<Type>), Error> {
+        let mut types = Vec::new();
+        while self.peek().kind == Kind::DoubleColon {
+            self.take();
+            if self.peek().kind == Kind::Less {
+                if !types.is_empty() {
+                    return Err(Error::new(
+                        self.peek().location,
+                        "type arguments may only be specified once",
+                    ));
+                }
+                types = self.type_arguments(0)?;
+            } else {
+                name.push_str("::");
+                name.push_str(&self.name()?);
+            }
+        }
+        Ok((name, types))
+    }
     fn function(&mut self) -> Result<(String, Function), Error> {
         let location = self.take().location;
         let name = self.name()?;
@@ -309,6 +399,8 @@ impl Parser {
                 "function name conflicts with a built-in command or sensor",
             ));
         }
+        let type_parameters = self.generic_parameters()?;
+        self.active_parameters = type_parameters.clone();
         self.expect(Kind::LeftParen, "'('")?;
         let mut parameters = Vec::new();
         if self.peek().kind != Kind::RightParen {
@@ -345,11 +437,13 @@ impl Parser {
         };
         self.expect(Kind::LeftBrace, "'{'")?;
         let body = self.block(1)?;
+        self.active_parameters.clear();
         Ok((
             name,
             Function {
                 source: None,
                 location,
+                type_parameters,
                 parameters,
                 return_type,
                 body,
@@ -370,6 +464,8 @@ impl Parser {
                 "struct name conflicts with a built-in name",
             ));
         }
+        let type_parameters = self.generic_parameters()?;
+        self.active_parameters = type_parameters.clone();
         self.expect(Kind::LeftBrace, "'{'")?;
         let mut fields = Vec::new();
         while self.peek().kind != Kind::RightBrace {
@@ -392,11 +488,13 @@ impl Parser {
             self.take();
         }
         self.expect(Kind::RightBrace, "'}'")?;
+        self.active_parameters.clear();
         Ok((
             name,
             Structure {
                 source: None,
                 location,
+                type_parameters,
                 fields,
             },
         ))
@@ -415,6 +513,8 @@ impl Parser {
                 "enum name conflicts with a built-in name",
             ));
         }
+        let type_parameters = self.generic_parameters()?;
+        self.active_parameters = type_parameters.clone();
         self.expect(Kind::LeftBrace, "'{'")?;
         let mut variants = BTreeMap::new();
         while self.peek().kind != Kind::RightBrace {
@@ -456,11 +556,13 @@ impl Parser {
         if variants.is_empty() {
             return Err(Error::new(location, "enum requires at least one variant"));
         }
+        self.active_parameters.clear();
         Ok((
             name,
             Enumeration {
                 source: None,
                 location,
+                type_parameters,
                 variants,
             },
         ))
@@ -527,6 +629,24 @@ impl Parser {
             .name()
             .map_err(|_| Error::new(location, "expected type"))?;
         let name = self.qualified_tail(name)?;
+        if self.peek().kind == Kind::Less {
+            let arguments = self.type_arguments(depth + 1)?;
+            if self.active_parameters.contains(&name)
+                || matches!(
+                    name.as_str(),
+                    "number" | "bool" | "string" | "distance" | "duration" | "angle" | "speed"
+                )
+            {
+                return Err(Error::new(
+                    location,
+                    "this type does not accept type arguments",
+                ));
+            }
+            return Ok(Type::Applied(name, arguments));
+        }
+        if self.active_parameters.contains(&name) {
+            return Ok(Type::Parameter(name));
+        }
         Ok(match name.as_str() {
             "number" => Type::Number,
             "bool" => Type::Boolean,
@@ -538,7 +658,13 @@ impl Parser {
             _ => Type::Named(name),
         })
     }
-    fn call_expr(&mut self, name: String, location: Location, depth: usize) -> Result<Expr, Error> {
+    fn call_expr(
+        &mut self,
+        name: String,
+        types: Vec<Type>,
+        location: Location,
+        depth: usize,
+    ) -> Result<Expr, Error> {
         let named = matches!(
             self.tokens.get(self.cursor + 1).map(|token| &token.kind),
             Some(Kind::Name(_))
@@ -570,11 +696,11 @@ impl Parser {
                 .map(|(_, expr)| expr.height)
                 .max()
                 .unwrap_or(0);
-            (ExprKind::Construct(name, fields), height)
+            (ExprKind::Construct(name, types, fields), height)
         } else {
             let arguments = self.arguments(depth + 1)?;
             let height = 1 + arguments.iter().map(|expr| expr.height).max().unwrap_or(0);
-            (ExprKind::Call(name, arguments), height)
+            (ExprKind::Call(name, types, arguments), height)
         };
         Ok(Expr {
             location,
@@ -737,14 +863,22 @@ impl Parser {
                 StatementKind::Assign(Place { name, accesses }, expr)
             }
             _ => {
-                let name = self.qualified_tail(name)?;
+                let (name, types) = self.value_path(name)?;
                 let command = if !is_command(&name) {
-                    let expr = self.call_expr(name, token.location, 0)?;
+                    let expr = self.call_expr(name, types, token.location, 0)?;
                     match expr.kind {
-                        ExprKind::Call(name, arguments) => StatementKind::Call(name, arguments),
+                        ExprKind::Call(name, types, arguments) => {
+                            StatementKind::Call(name, types, arguments)
+                        }
                         _ => StatementKind::Evaluate(expr),
                     }
                 } else {
+                    if !types.is_empty() {
+                        return Err(Error::new(
+                            token.location,
+                            "built-ins do not accept type arguments",
+                        ));
+                    }
                     let mut arguments = self.arguments(0)?;
                     if arguments.len() != 1 {
                         return Err(Error::new(
@@ -793,13 +927,13 @@ impl Parser {
                 height: 1,
             },
             Kind::Name(name) if matches!(self.peek().kind, Kind::LeftParen | Kind::DoubleColon) => {
-                let name = self.qualified_tail(name)?;
+                let (name, types) = self.value_path(name)?;
                 if self.peek().kind == Kind::LeftParen {
-                    self.call_expr(name, token.location, depth)?
+                    self.call_expr(name, types, token.location, depth)?
                 } else {
                     Expr {
                         location: token.location,
-                        kind: ExprKind::Variant(name),
+                        kind: ExprKind::Variant(name, types),
                         height: 1,
                     }
                 }
