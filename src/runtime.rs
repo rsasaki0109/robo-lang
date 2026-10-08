@@ -1,0 +1,249 @@
+use crate::{
+    Error, Location, Program,
+    lexer::Kind,
+    parser::{Expr, ExprKind, Statement, StatementKind},
+};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Robot {
+    /// Metres; initial heading points toward positive x.
+    pub x: f64,
+    pub y: f64,
+    /// Counterclockwise degrees, normalized to [0, 360).
+    pub heading: f64,
+    /// Metres per simulated second.
+    pub speed: f64,
+    pub elapsed: f64,
+}
+
+impl Default for Robot {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            heading: 0.0,
+            speed: 1.0,
+            elapsed: 0.0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Simulation {
+    pub robot: Robot,
+    pub output: Vec<String>,
+    pub steps: usize,
+}
+
+/// Execute a validated program with a statement/loop-iteration budget.
+/// Waiting advances simulated time without sleeping or accessing hardware.
+pub fn simulate(program: &Program, max_steps: usize) -> Result<Simulation, Error> {
+    let mut runner = Runner {
+        result: Simulation {
+            robot: Robot::default(),
+            output: Vec::new(),
+            steps: 0,
+        },
+        scopes: vec![HashMap::new()],
+        max_steps,
+    };
+    runner.run(&program.statements)?;
+    Ok(runner.result)
+}
+
+struct Runner {
+    result: Simulation,
+    scopes: Vec<HashMap<String, Value>>,
+    max_steps: usize,
+}
+
+impl Runner {
+    fn tick(&mut self, location: Location) -> Result<(), Error> {
+        if self.result.steps >= self.max_steps {
+            return Err(Error::new(location, "execution step limit exceeded"));
+        }
+        self.result.steps += 1;
+        Ok(())
+    }
+    fn eval(&self, expr: &Expr) -> Result<Value, Error> {
+        let value = match &expr.kind {
+            ExprKind::Number(value) => Value::Number(*value),
+            ExprKind::Boolean(value) => Value::Boolean(*value),
+            ExprKind::Variable(name) => *self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name))
+                .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'")))?,
+            ExprKind::Negate(inner) => Value::Number(-self.number(inner)?),
+            ExprKind::Positive(inner) => Value::Number(self.number(inner)?),
+            ExprKind::Not(inner) => Value::Boolean(!self.boolean(inner)?),
+            ExprKind::Binary(left, Kind::And, right) => {
+                Value::Boolean(self.boolean(left)? && self.boolean(right)?)
+            }
+            ExprKind::Binary(left, Kind::Or, right) => {
+                Value::Boolean(self.boolean(left)? || self.boolean(right)?)
+            }
+            ExprKind::Binary(left, operator, right) => {
+                let left_value = self.eval(left)?;
+                let right_value = self.eval(right)?;
+                match operator {
+                    Kind::EqualEqual => Value::Boolean(left_value == right_value),
+                    Kind::NotEqual => Value::Boolean(left_value != right_value),
+                    _ => {
+                        let left = left_value.number(expr.location)?;
+                        let right = right_value.number(expr.location)?;
+                        match operator {
+                            Kind::Plus => Value::Number(left + right),
+                            Kind::Minus => Value::Number(left - right),
+                            Kind::Star => Value::Number(left * right),
+                            Kind::Slash if right == 0.0 => {
+                                return Err(Error::new(expr.location, "division by zero"));
+                            }
+                            Kind::Slash => Value::Number(left / right),
+                            Kind::Less => Value::Boolean(left < right),
+                            Kind::LessEqual => Value::Boolean(left <= right),
+                            Kind::Greater => Value::Boolean(left > right),
+                            Kind::GreaterEqual => Value::Boolean(left >= right),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        };
+        if let Value::Number(number) = value {
+            if !number.is_finite() {
+                return Err(Error::new(
+                    expr.location,
+                    "arithmetic result must be finite",
+                ));
+            }
+        }
+        Ok(value)
+    }
+    fn number(&self, expr: &Expr) -> Result<f64, Error> {
+        self.eval(expr)?.number(expr.location)
+    }
+    fn boolean(&self, expr: &Expr) -> Result<bool, Error> {
+        match self.eval(expr)? {
+            Value::Boolean(value) => Ok(value),
+            _ => Err(Error::new(expr.location, "expected boolean")),
+        }
+    }
+    fn scoped(&mut self, body: &[Statement]) -> Result<(), Error> {
+        self.scopes.push(HashMap::new());
+        let result = self.run(body);
+        self.scopes.pop();
+        result
+    }
+    fn run(&mut self, statements: &[Statement]) -> Result<(), Error> {
+        for statement in statements {
+            self.tick(statement.location)?;
+            match &statement.kind {
+                StatementKind::Let(name, expr) => {
+                    let value = self.eval(expr)?;
+                    self.scopes.last_mut().unwrap().insert(name.clone(), value);
+                }
+                StatementKind::Assign(name, expr) => {
+                    let value = self.eval(expr)?;
+                    let scope = self
+                        .scopes
+                        .iter_mut()
+                        .rev()
+                        .find(|scope| scope.contains_key(name))
+                        .ok_or_else(|| {
+                            Error::new(statement.location, format!("undefined variable '{name}'"))
+                        })?;
+                    scope.insert(name.clone(), value);
+                }
+                StatementKind::Repeat(expr, body) => {
+                    let count = self.number(expr)?;
+                    if !(0.0..=1_000_000.0).contains(&count) || count.fract() != 0.0 {
+                        return Err(Error::new(
+                            expr.location,
+                            "repeat count must be an integer from 0 to 1000000",
+                        ));
+                    }
+                    for _ in 0..count as usize {
+                        self.tick(statement.location)?;
+                        self.scoped(body)?;
+                    }
+                }
+                StatementKind::If(expr, then_body, else_body) => {
+                    let body = if self.boolean(expr)? {
+                        then_body
+                    } else {
+                        else_body
+                    };
+                    self.scoped(body)?;
+                }
+                StatementKind::Command(name, expr) if name == "print" => {
+                    let value = self.eval(expr)?;
+                    self.result.output.push(match value {
+                        Value::Number(number) => number.to_string(),
+                        Value::Boolean(boolean) => boolean.to_string(),
+                    });
+                }
+                StatementKind::Command(name, expr) => {
+                    let value = self.number(expr)?;
+                    self.command(name, value, statement.location)?;
+                }
+                StatementKind::PrintText(text) => self.result.output.push(text.clone()),
+            }
+        }
+        Ok(())
+    }
+    fn command(&mut self, name: &str, value: f64, location: Location) -> Result<(), Error> {
+        let robot = &mut self.result.robot;
+        match name {
+            "move" => {
+                let radians = robot.heading.to_radians();
+                robot.x += value * radians.cos();
+                robot.y += value * radians.sin();
+                robot.elapsed += value.abs() / robot.speed;
+            }
+            "turn" => robot.heading = (robot.heading + value.rem_euclid(360.0)).rem_euclid(360.0),
+            "speed" if value <= 0.0 => return Err(Error::new(location, "speed must be positive")),
+            "speed" => robot.speed = value,
+            "wait" if value < 0.0 => {
+                return Err(Error::new(location, "wait duration must be nonnegative"));
+            }
+            "wait" => robot.elapsed += value,
+            _ => unreachable!(),
+        }
+        if ![robot.x, robot.y, robot.heading, robot.speed, robot.elapsed]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return Err(Error::new(location, "robot state exceeds numeric range"));
+        }
+        self.result.output.push(format!(
+            "{name}({value}) -> x={:.3} y={:.3} heading={:.3} time={:.3}",
+            clean(robot.x),
+            clean(robot.y),
+            clean(robot.heading),
+            clean(robot.elapsed)
+        ));
+        Ok(())
+    }
+}
+
+pub(crate) fn clean(value: f64) -> f64 {
+    if value.abs() < 0.0005 { 0.0 } else { value }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Value {
+    Number(f64),
+    Boolean(bool),
+}
+
+impl Value {
+    fn number(self, location: Location) -> Result<f64, Error> {
+        match self {
+            Self::Number(value) => Ok(value),
+            Self::Boolean(_) => Err(Error::new(location, "expected number")),
+        }
+    }
+}

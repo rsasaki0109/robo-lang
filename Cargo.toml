@@ -1,0 +1,14 @@
+[package]
+name = "robo-lang"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A small programming language for simulated robot motion"
+
+[lib]
+name = "robo_lang"
+path = "src/lib.rs"
+
+[[bin]]
+name = "robo"
+path = "src/main.rs"
