@@ -172,6 +172,19 @@ def main():
         finite_geometry(modular)
         print("PASS: modular route playback tracks entry and imported source files")
 
+        states = load("states", Path("examples/states.robo"), wall)
+        assert states.locator("#x").inner_text() == "1.500 m"
+        assert states.locator("#elapsed").inner_text() == "3.000 s"
+        assert "State::Stopped" in states.locator("#log").inner_text()
+        state_data = json.loads(states.locator("#simulation-data").text_content())
+        assert len(state_data["frames"]) == 8
+        seek(states, 0)
+        assert states.locator("#x").inner_text() == "0.000 m"
+        seek(states, 7)
+        assert states.locator("#x").inner_text() == "1.500 m"
+        finite_geometry(states)
+        print("PASS: enum state controller stops before obstacles and preserves playback")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

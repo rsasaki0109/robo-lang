@@ -2,7 +2,10 @@ use crate::{
     Error, Location, Program,
     builtins::sensor_type,
     lexer::Kind,
-    parser::{Access, Expr, ExprKind, Function, Place, Statement, StatementKind, Structure},
+    parser::{
+        Access, Enumeration, Expr, ExprKind, Function, MatchArm, Place, Statement, StatementKind,
+        Structure,
+    },
     types::Type,
     world::{World, direction},
 };
@@ -103,6 +106,7 @@ pub fn simulate_in_world(
         max_steps,
         functions: &program.functions,
         structures: &program.structures,
+        enumerations: &program.enumerations,
         call_depth: 0,
         execution_depth: 0,
         world,
@@ -118,6 +122,7 @@ struct Runner<'a> {
     max_steps: usize,
     functions: &'a BTreeMap<String, Function>,
     structures: &'a BTreeMap<String, Structure>,
+    enumerations: &'a BTreeMap<String, Enumeration>,
     call_depth: usize,
     execution_depth: usize,
     world: &'a World,
@@ -180,6 +185,10 @@ impl Runner<'_> {
             ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
             ExprKind::Call(_, _) => unreachable!("calls are dispatched by eval"),
+            ExprKind::Variant(path) => {
+                self.tick(expr.location)?;
+                self.make_enum(path, &[], expr.location)?
+            }
             ExprKind::Variable(name) => self
                 .scopes
                 .iter()
@@ -338,6 +347,11 @@ impl Runner<'_> {
             };
             return Ok(Some(Value::Number(array.values.len() as f64, Type::Number)));
         }
+        if let Some((enum_name, _)) = name.rsplit_once("::") {
+            if self.enumerations.contains_key(enum_name) {
+                return self.make_enum(name, arguments, location).map(Some);
+            }
+        }
         if self.structures.contains_key(name) {
             return Ok(Some(Value::Struct(Rc::new(StructValue {
                 name: name.into(),
@@ -439,6 +453,12 @@ impl Runner<'_> {
                         return Ok(flow);
                     }
                 }
+                StatementKind::Match(expr, arms) => {
+                    let flow = self.run_match(expr, arms)?;
+                    if !matches!(flow, Flow::Next) {
+                        return Ok(flow);
+                    }
+                }
                 _ => {
                     let flow = self.run_leaf(statement)?;
                     if !matches!(flow, Flow::Next) {
@@ -448,6 +468,47 @@ impl Runner<'_> {
             }
         }
         Ok(Flow::Next)
+    }
+    fn make_enum(
+        &mut self,
+        path: &str,
+        arguments: &[Expr],
+        location: Location,
+    ) -> Result<Value, Error> {
+        self.spend(location, arguments.len())?;
+        let payload = arguments
+            .iter()
+            .map(|argument| self.eval(argument))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cells = cells(payload.iter(), location)?;
+        Ok(Value::Enum(Rc::new(EnumValue {
+            path: path.into(),
+            payload,
+            cells,
+        })))
+    }
+    fn run_match(&mut self, expr: &Expr, arms: &[MatchArm]) -> Result<Flow, Error> {
+        let Value::Enum(value) = self.eval(expr)? else {
+            unreachable!("match was type checked");
+        };
+        for arm in arms {
+            self.tick(arm.location)?;
+            if arm.variant.as_ref().is_none_or(|path| path == &value.path) {
+                self.spend(arm.location, arm.bindings.len())?;
+                let bindings = arm
+                    .bindings
+                    .iter()
+                    .zip(&value.payload)
+                    .filter(|(name, _)| name.as_str() != "_")
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                self.scopes.push(bindings);
+                let result = self.run(&arm.body);
+                self.scopes.pop();
+                return result;
+            }
+        }
+        unreachable!("match was checked for exhaustiveness")
     }
     // Simple statements keep their value temporaries out of nested control
     // blocks' stack frames. The execution-depth guard can then fail cleanly.
@@ -620,6 +681,7 @@ enum Value {
     Boolean(bool),
     Array(Rc<ArrayValue>),
     Struct(Rc<StructValue>),
+    Enum(Rc<EnumValue>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -635,11 +697,19 @@ struct StructValue {
     cells: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct EnumValue {
+    path: String,
+    payload: Vec<Value>,
+    cells: usize,
+}
+
 impl Value {
     fn cells(&self) -> usize {
         match self {
             Self::Array(array) => array.cells,
             Self::Struct(record) => record.cells,
+            Self::Enum(value) => value.cells,
             _ => 1,
         }
     }
@@ -656,6 +726,22 @@ impl Value {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::Enum(value) => {
+                if value.payload.is_empty() {
+                    value.path.clone()
+                } else {
+                    format!(
+                        "{}({})",
+                        value.path,
+                        value
+                            .payload
+                            .iter()
+                            .map(Value::display)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            }
             Self::Struct(record) => format!(
                 "{}({})",
                 record.name,

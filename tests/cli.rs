@@ -37,6 +37,68 @@ fn file_execution_reports_robot_state() {
 }
 
 #[test]
+fn state_controller_sample_checks_runs_and_exports_html() {
+    let path = format!("{}/examples/states.robo", env!("CARGO_MANIFEST_DIR"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{:?}", check.stderr);
+    let free = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(free.status.success());
+    assert!(
+        String::from_utf8(free.stdout)
+            .unwrap()
+            .contains("final: x=2.000 y=0.000 heading=0.000 time=4.000")
+    );
+    let scratch = Scratch::new();
+    let destination = scratch.file("states.html");
+    let blocked = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args([
+            "--obstacle",
+            "2",
+            "-1",
+            "2.1",
+            "1",
+            "--html",
+            &destination,
+            &path,
+        ])
+        .output()
+        .unwrap();
+    assert!(blocked.status.success(), "{:?}", blocked.stderr);
+    let text = String::from_utf8(blocked.stdout).unwrap();
+    assert!(text.contains("State::Stopped"));
+    assert!(text.contains("final: x=1.500 y=0.000 heading=0.000 time=3.000"));
+    assert!(
+        std::fs::read_to_string(destination)
+            .unwrap()
+            .contains("State controller complete!")
+    );
+}
+
+#[test]
+fn check_mode_rejects_incomplete_matches_and_payload_type_errors() {
+    for source in [
+        "enum E { A, B } match E::A { E::A => {} }",
+        "enum E { V(distance) } let value = E::V(1s);",
+        "enum E { A } match E::A { E::A => { print(missing); } }",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .starts_with("-:1:")
+        );
+    }
+}
+
+#[test]
 fn stdin_execution_and_check_mode_work() {
     let output = stdin_run(&[], "move(2); turn(90); move(1);");
     assert!(output.status.success());

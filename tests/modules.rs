@@ -45,6 +45,75 @@ fn typed_imports_cover_constructors_arrays_fields_and_empty_records() {
 }
 
 #[test]
+fn imported_enums_and_patterns_preserve_identity_through_diamond_aliases() {
+    let program = compile(
+        r#"
+        import "controller" as control; import "types" as states; import "types" as other;
+        let state: states::Event = control::start();
+        print(control::distance_of(state)); print(other::Event::Idle == states::Event::Idle());
+        match state { states::Event::Idle => {}, states::Event::Move(d) => { move(d); } }
+    "#,
+        &[
+            ("types", "enum Event { Idle, Move(distance) }"),
+            (
+                "controller",
+                "import \"types\" as t;
+         fn start() -> t::Event { return t::Event::Move(1m); }
+         fn distance_of(e: t::Event) -> distance {
+             match e { t::Event::Idle => { return 0m; }, t::Event::Move(d) => { return d; } }
+         }",
+            ),
+        ],
+    )
+    .unwrap();
+    let result = simulate(&program, 1000).unwrap();
+    assert_eq!(&result.output[..2], ["1m", "true"]);
+    assert_eq!(result.robot.x, 1.0);
+}
+
+#[test]
+fn module_enum_definition_match_and_runtime_errors_keep_the_correct_source() {
+    for source in [
+        "enum Bad { V(Missing) }",
+        "enum E { A, B } fn unused(e: E) { match e { E::A => {} } }",
+    ] {
+        let error = compile("import \"bad\" as bad;", &[("bad", source)]).unwrap_err();
+        assert_eq!(error.source.as_deref(), Some("bad"));
+    }
+    let program = compile(
+        "import \"bad\" as bad; bad::run();",
+        &[(
+            "bad",
+            "enum E { A } fn run() { match E::A { E::A => {\n speed(0);\n} } }",
+        )],
+    )
+    .unwrap();
+    let error = simulate(&program, 100).unwrap_err();
+    assert_eq!(error.source.as_deref(), Some("bad"));
+    assert_eq!(error.location.line, 2);
+}
+
+#[test]
+fn imported_enums_remain_nominal_and_import_aliases_cannot_hide_them() {
+    let files = [("a", "enum E { V }"), ("b", "enum E { V }")];
+    for tail in [
+        "let e: a::E = b::E::V;",
+        "match a::E::V { b::E::V => {} }",
+        "let e = a::E::Missing;",
+        "let e = a::E::Missing();",
+    ] {
+        assert!(
+            compile(
+                &format!("import \"a\" as a; import \"b\" as b; {tail}"),
+                &files
+            )
+            .is_err()
+        );
+    }
+    assert!(compile("enum State { A } import \"a\" as State;", &files).is_err());
+}
+
+#[test]
 fn local_helpers_forward_types_and_recursion_resolve_in_their_module() {
     let program = compile(
         "import \"math\" as math; print(math::factorial(5));",
@@ -213,7 +282,7 @@ fn modules_cannot_execute_statements_capture_entry_bindings_or_reexport_aliases(
         assert!(
             error
                 .message
-                .contains("only functions, structs, and imports")
+                .contains("only functions, structs, enums, and imports")
         );
         assert_eq!(error.source.as_deref(), Some("a"));
     }

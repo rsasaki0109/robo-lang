@@ -13,6 +13,7 @@ pub struct Program {
     pub(crate) statements: Vec<Statement>,
     pub(crate) functions: BTreeMap<String, Function>,
     pub(crate) structures: BTreeMap<String, Structure>,
+    pub(crate) enumerations: BTreeMap<String, Enumeration>,
 }
 
 #[derive(Debug)]
@@ -20,6 +21,22 @@ pub(crate) struct Structure {
     pub source: Option<String>,
     pub location: Location,
     pub fields: Vec<(String, Type)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Enumeration {
+    pub source: Option<String>,
+    pub location: Location,
+    pub variants: BTreeMap<String, Vec<Type>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct MatchArm {
+    pub location: Location,
+    /// None denotes a wildcard arm; otherwise a fully qualified variant path.
+    pub variant: Option<String>,
+    pub bindings: Vec<String>,
+    pub body: Vec<Statement>,
 }
 
 #[derive(Debug)]
@@ -58,6 +75,7 @@ pub(crate) enum StatementKind {
     Break,
     Continue,
     If(Expr, Vec<Statement>, Vec<Statement>),
+    Match(Expr, Vec<MatchArm>),
     Command(String, Expr),
     PrintText(String),
     Call(String, Vec<Expr>),
@@ -78,6 +96,7 @@ pub(crate) enum ExprKind {
     Quantity(f64, Type),
     Boolean(bool),
     Variable(String),
+    Variant(String),
     Call(String, Vec<Expr>),
     Construct(String, Vec<(String, Expr)>),
     Array(Vec<Expr>),
@@ -124,6 +143,7 @@ pub(crate) fn parse_module(source: &str) -> Result<ParsedModule, Error> {
     let mut statements = Vec::new();
     let mut functions = BTreeMap::new();
     let mut structures = BTreeMap::new();
+    let mut enumerations = BTreeMap::new();
     while parser.peek().kind != Kind::Eof {
         if parser.peek().kind == Kind::Name("import".into()) {
             let location = parser.take().location;
@@ -162,6 +182,15 @@ pub(crate) fn parse_module(source: &str) -> Result<ParsedModule, Error> {
                 ));
             }
             structures.insert(name, structure);
+        } else if parser.peek().kind == Kind::Name("enum".into()) {
+            let (name, enumeration) = parser.enumeration()?;
+            if enumerations.contains_key(&name) {
+                return Err(Error::new(
+                    enumeration.location,
+                    format!("enum '{name}' already defined"),
+                ));
+            }
+            enumerations.insert(name, enumeration);
         } else {
             statements.push(parser.statement(0)?);
         }
@@ -171,6 +200,7 @@ pub(crate) fn parse_module(source: &str) -> Result<ParsedModule, Error> {
         statements,
         functions,
         structures,
+        enumerations,
     };
     Ok(ParsedModule {
         program,
@@ -224,6 +254,8 @@ impl Parser {
                     | "struct"
                     | "import"
                     | "as"
+                    | "enum"
+                    | "match"
             ) {
                 return Err(Error::new(
                     token.location,
@@ -344,6 +376,114 @@ impl Parser {
             },
         ))
     }
+    fn enumeration(&mut self) -> Result<(String, Enumeration), Error> {
+        let location = self.take().location;
+        let name = self.name()?;
+        if is_builtin(&name)
+            || matches!(
+                name.as_str(),
+                "number" | "bool" | "distance" | "duration" | "angle"
+            )
+        {
+            return Err(Error::new(
+                location,
+                "enum name conflicts with a built-in name",
+            ));
+        }
+        self.expect(Kind::LeftBrace, "'{'")?;
+        let mut variants = BTreeMap::new();
+        while self.peek().kind != Kind::RightBrace {
+            let variant_location = self.peek().location;
+            let variant = self.name()?;
+            let mut payload = Vec::new();
+            if self.peek().kind == Kind::LeftParen {
+                self.take();
+                while self.peek().kind != Kind::RightParen {
+                    payload.push(self.type_name(0)?);
+                    if payload.len() > 64 {
+                        return Err(Error::new(
+                            variant_location,
+                            "variant exceeds 64 payload values",
+                        ));
+                    }
+                    if self.peek().kind != Kind::Comma {
+                        break;
+                    }
+                    self.take();
+                }
+                self.expect(Kind::RightParen, "')'")?;
+            }
+            if variants.insert(variant.clone(), payload).is_some() {
+                return Err(Error::new(
+                    variant_location,
+                    format!("duplicate variant '{variant}'"),
+                ));
+            }
+            if variants.len() > 64 {
+                return Err(Error::new(variant_location, "enum exceeds 64 variants"));
+            }
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.take();
+        }
+        self.expect(Kind::RightBrace, "'}'")?;
+        if variants.is_empty() {
+            return Err(Error::new(location, "enum requires at least one variant"));
+        }
+        Ok((
+            name,
+            Enumeration {
+                source: None,
+                location,
+                variants,
+            },
+        ))
+    }
+    fn match_arms(&mut self, depth: usize) -> Result<Vec<MatchArm>, Error> {
+        let mut arms = Vec::new();
+        while self.peek().kind != Kind::RightBrace {
+            let location = self.peek().location;
+            let first = self.name()?;
+            let variant = if first == "_" {
+                None
+            } else {
+                Some(self.qualified_tail(first)?)
+            };
+            let mut bindings = Vec::new();
+            if variant.is_some() && self.peek().kind == Kind::LeftParen {
+                self.take();
+                while self.peek().kind != Kind::RightParen {
+                    bindings.push(self.name()?);
+                    if bindings.len() > 64 {
+                        return Err(Error::new(location, "pattern exceeds 64 bindings"));
+                    }
+                    if self.peek().kind != Kind::Comma {
+                        break;
+                    }
+                    self.take();
+                }
+                self.expect(Kind::RightParen, "')'")?;
+            }
+            self.expect(Kind::FatArrow, "'=>'")?;
+            self.expect(Kind::LeftBrace, "'{'")?;
+            let body = self.block(depth + 1)?;
+            arms.push(MatchArm {
+                location,
+                variant,
+                bindings,
+                body,
+            });
+            if arms.len() > 65 {
+                return Err(Error::new(location, "match exceeds 65 arms"));
+            }
+            if self.peek().kind == Kind::Comma {
+                self.take();
+            }
+        }
+        self.take();
+        Ok(arms)
+    }
     fn type_name(&mut self, depth: usize) -> Result<Type, Error> {
         if depth > 32 {
             return Err(Error::new(
@@ -369,7 +509,7 @@ impl Parser {
             "duration" => Type::Duration,
             "angle" => Type::Angle,
             "speed" => Type::Speed,
-            _ => Type::Struct(name),
+            _ => Type::Named(name),
         })
     }
     fn call_expr(&mut self, name: String, location: Location, depth: usize) -> Result<Expr, Error> {
@@ -513,10 +653,15 @@ impl Parser {
                 };
                 StatementKind::If(condition, then_body, else_body)
             }
-            "fn" | "struct" | "import" => {
+            "match" => {
+                let value = self.expr(0, 0)?;
+                self.expect(Kind::LeftBrace, "'{'")?;
+                StatementKind::Match(value, self.match_arms(depth)?)
+            }
+            "fn" | "struct" | "import" | "enum" => {
                 return Err(Error::new(
                     token.location,
-                    "functions, structs, and imports may only be declared at top level",
+                    "functions, structs, enums, and imports may only be declared at top level",
                 ));
             }
             "return" => {
@@ -623,13 +768,15 @@ impl Parser {
             },
             Kind::Name(name) if matches!(self.peek().kind, Kind::LeftParen | Kind::DoubleColon) => {
                 let name = self.qualified_tail(name)?;
-                if self.peek().kind != Kind::LeftParen {
-                    return Err(Error::new(
-                        token.location,
-                        "qualified names require a call or constructor",
-                    ));
+                if self.peek().kind == Kind::LeftParen {
+                    self.call_expr(name, token.location, depth)?
+                } else {
+                    Expr {
+                        location: token.location,
+                        kind: ExprKind::Variant(name),
+                        height: 1,
+                    }
                 }
-                self.call_expr(name, token.location, depth)?
             }
             Kind::LeftBracket => {
                 let mut elements = Vec::new();

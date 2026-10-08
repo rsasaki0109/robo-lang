@@ -9,14 +9,14 @@ pub(crate) enum Type {
     Duration,
     Angle,
     Speed,
-    Struct(String),
+    Named(String),
     Array(Box<Type>),
 }
 
 impl Type {
     pub fn name(&self) -> String {
         match self {
-            Self::Struct(name) => return name.clone(),
+            Self::Named(name) => return name.clone(),
             Self::Array(inner) => return format!("[{}]", inner.name()),
             Self::Number => "number",
             Self::Boolean => "boolean",

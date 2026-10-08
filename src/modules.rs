@@ -50,6 +50,7 @@ pub fn parse_with_loader(
             statements: Vec::new(),
             functions: BTreeMap::new(),
             structures: BTreeMap::new(),
+            enumerations: BTreeMap::new(),
         },
         loaded: HashMap::new(),
         visiting: HashSet::new(),
@@ -143,7 +144,7 @@ impl<L: FnMut(&str, &str) -> Result<ModuleSource, String>> Compiler<L> {
             if let Some(statement) = parsed.program.statements.first() {
                 return Err(Error::new(
                     statement.location,
-                    "imported modules may contain only functions, structs, and imports",
+                    "imported modules may contain only functions, structs, enums, and imports",
                 )
                 .in_source(Some(&source.name)));
             }
@@ -153,8 +154,16 @@ impl<L: FnMut(&str, &str) -> Result<ModuleSource, String>> Compiler<L> {
             .functions
             .keys()
             .chain(parsed.program.structures.keys())
+            .chain(parsed.program.enumerations.keys())
             .map(|name| (name.clone(), qualified(prefix, name)))
             .collect();
+        let mut exports = exports;
+        for (name, enumeration) in &parsed.program.enumerations {
+            for variant in enumeration.variants.keys() {
+                let path = format!("{name}::{variant}");
+                exports.insert(path.clone(), qualified(prefix, &path));
+            }
+        }
         let mut aliases = HashSet::new();
         for import in &parsed.imports {
             if !aliases.insert(import.alias.clone())
@@ -206,6 +215,12 @@ impl<L: FnMut(&str, &str) -> Result<ModuleSource, String>> Compiler<L> {
                     resolver.kind(kind, definition.location)?;
                 }
             }
+            for enumeration in parsed.program.enumerations.values_mut() {
+                enumeration.source = Some(source.name.clone());
+                for kind in enumeration.variants.values_mut().flatten() {
+                    resolver.kind(kind, enumeration.location)?;
+                }
+            }
             for function in parsed.program.functions.values_mut() {
                 function.source = Some(source.name.clone());
                 for (_, kind) in &mut function.parameters {
@@ -226,6 +241,11 @@ impl<L: FnMut(&str, &str) -> Result<ModuleSource, String>> Compiler<L> {
             self.program
                 .functions
                 .insert(qualified(prefix, &name), function);
+        }
+        for (name, enumeration) in parsed.program.enumerations {
+            self.program
+                .enumerations
+                .insert(qualified(prefix, &name), enumeration);
         }
         if depth == 0 {
             self.program.statements = parsed.program.statements;
@@ -251,7 +271,15 @@ struct Resolver<'a> {
 }
 impl Resolver<'_> {
     fn symbol(&self, name: &mut String, location: Location) -> Result<(), Error> {
-        if let Some((alias, item)) = name.split_once("::") {
+        if let Some(resolved) = self.exports.get(name) {
+            *name = resolved.clone();
+        } else if let Some((alias, item)) = name.split_once("::") {
+            // An enum type occupies its own variant namespace, including
+            // unknown variants that the checker will diagnose precisely.
+            if let Some(local) = self.exports.get(alias) {
+                *name = format!("{local}::{item}");
+                return Ok(());
+            }
             let namespace = self
                 .namespaces
                 .get(alias)
@@ -259,8 +287,6 @@ impl Resolver<'_> {
             *name = namespace.get(item).cloned().ok_or_else(|| {
                 Error::new(location, format!("module '{alias}' has no export '{item}'"))
             })?;
-        } else if let Some(resolved) = self.exports.get(name) {
-            *name = resolved.clone();
         } else if !is_builtin(name) {
             // Unknown names stay in their own module; they cannot accidentally
             // bind to an unrelated function/type in the entry file.
@@ -270,7 +296,7 @@ impl Resolver<'_> {
     }
     fn kind(&self, kind: &mut Type, location: Location) -> Result<(), Error> {
         match kind {
-            Type::Struct(name) => self.symbol(name, location)?,
+            Type::Named(name) => self.symbol(name, location)?,
             Type::Array(inner) => self.kind(inner, location)?,
             _ => (),
         }
@@ -278,6 +304,7 @@ impl Resolver<'_> {
     }
     fn expr(&self, expr: &mut Expr) -> Result<(), Error> {
         match &mut expr.kind {
+            ExprKind::Variant(name) => self.symbol(name, expr.location)?,
             ExprKind::Call(name, arguments) => {
                 self.symbol(name, expr.location)?;
                 for argument in arguments {
@@ -332,6 +359,15 @@ impl Resolver<'_> {
                     self.expr(expr)?;
                     self.statements(left)?;
                     self.statements(right)?;
+                }
+                StatementKind::Match(expr, arms) => {
+                    self.expr(expr)?;
+                    for arm in arms {
+                        if let Some(path) = &mut arm.variant {
+                            self.symbol(path, arm.location)?;
+                        }
+                        self.statements(&mut arm.body)?;
+                    }
                 }
                 StatementKind::Command(_, expr) | StatementKind::Evaluate(expr) => {
                     self.expr(expr)?

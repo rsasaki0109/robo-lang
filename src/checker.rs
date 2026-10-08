@@ -2,23 +2,42 @@ use crate::{
     Error, Location,
     builtins::sensor_type,
     lexer::Kind,
-    parser::{Access, Expr, ExprKind, Program, Statement, StatementKind},
+    parser::{Access, Expr, ExprKind, MatchArm, Program, Statement, StatementKind},
     types::Type,
 };
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn check(program: &Program) -> Result<(), Error> {
     let mut depths = HashMap::new();
-    for (name, definition) in &program.structures {
+    for (name, enumeration) in &program.enumerations {
+        if program.structures.contains_key(name) {
+            return Err(Error::new(
+                enumeration.location,
+                format!("enum '{name}' conflicts with a struct"),
+            )
+            .in_source(enumeration.source.as_deref()));
+        }
+    }
+    let definitions = program
+        .structures
+        .iter()
+        .map(|(name, d)| (name, d.location, d.source.as_deref()))
+        .chain(
+            program
+                .enumerations
+                .iter()
+                .map(|(name, d)| (name, d.location, d.source.as_deref())),
+        );
+    for (name, location, source) in definitions {
         definition_depth(
-            &Type::Struct(name.clone()),
+            &Type::Named(name.clone()),
             program,
             &mut depths,
             &mut HashSet::new(),
             0,
-            definition.location,
+            location,
         )
-        .map_err(|e| e.in_source(definition.source.as_deref()))?;
+        .map_err(|e| e.in_source(source))?;
     }
     let mut checker = Checker {
         program,
@@ -30,6 +49,13 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
             return Err(Error::new(
                 function.location,
                 format!("function '{name}' conflicts with a struct"),
+            )
+            .in_source(function.source.as_deref()));
+        }
+        if program.enumerations.contains_key(name) {
+            return Err(Error::new(
+                function.location,
+                format!("function '{name}' conflicts with an enum"),
             )
             .in_source(function.source.as_deref()));
         }
@@ -78,11 +104,18 @@ fn definition_depth(
             }
             1 + definition_depth(inner, program, cache, visiting, level + 1, location)?
         }
-        Type::Struct(name) => {
+        Type::Named(name) => {
             if visiting.contains(name) {
                 return Err(Error::new(
                     location,
-                    format!("recursive struct type '{name}' is not supported"),
+                    format!(
+                        "recursive {} type '{name}' is not supported",
+                        if program.enumerations.contains_key(name) {
+                            "enum"
+                        } else {
+                            "struct"
+                        }
+                    ),
                 ));
             }
             if let Some(&depth) = cache.get(name) {
@@ -94,13 +127,26 @@ fn definition_depth(
             if level >= 32 {
                 return Err(Error::new(location, "aggregate type nesting exceeds 32"));
             }
-            let definition = program
-                .structures
-                .get(name)
-                .ok_or_else(|| Error::new(location, format!("unknown type '{name}'")))?;
+            let record = program.structures.get(name);
+            let enumeration = program.enumerations.get(name);
+            let (definition_location, source) = if let Some(d) = record {
+                (d.location, d.source.as_deref())
+            } else if let Some(d) = enumeration {
+                (d.location, d.source.as_deref())
+            } else {
+                return Err(Error::new(location, format!("unknown type '{name}'")));
+            };
             visiting.insert(name.clone());
             let mut depth = 1;
-            for (_, field_type) in &definition.fields {
+            let fields = record
+                .into_iter()
+                .flat_map(|d| d.fields.iter().map(|(_, kind)| kind))
+                .chain(
+                    enumeration
+                        .into_iter()
+                        .flat_map(|d| d.variants.values().flatten()),
+                );
+            for field_type in fields {
                 depth = depth.max(
                     1 + definition_depth(
                         field_type,
@@ -108,9 +154,9 @@ fn definition_depth(
                         cache,
                         visiting,
                         level + 1,
-                        definition.location,
+                        definition_location,
                     )
-                    .map_err(|e| e.in_source(definition.source.as_deref()))?,
+                    .map_err(|e| e.in_source(source))?,
                 );
             }
             visiting.remove(name);
@@ -143,7 +189,7 @@ impl Checker<'_> {
                     }
                     1 + depth(inner, cache, location, level + 1)?
                 }
-                Type::Struct(name) => *cache
+                Type::Named(name) => *cache
                     .get(name)
                     .ok_or_else(|| Error::new(location, format!("unknown type '{name}'")))?,
                 _ => 0,
@@ -166,10 +212,18 @@ impl Checker<'_> {
     }
 
     fn field(&self, kind: &Type, name: &str, location: Location) -> Result<Type, Error> {
-        let Type::Struct(struct_name) = kind else {
+        let Type::Named(struct_name) = kind else {
             return Err(Error::new(location, "field access requires a struct"));
         };
-        self.program.structures[struct_name]
+        self.program
+            .structures
+            .get(struct_name)
+            .ok_or_else(|| {
+                Error::new(
+                    location,
+                    "field access requires a struct; use match to read an enum payload",
+                )
+            })?
             .fields
             .iter()
             .find(|(field, _)| field == name)
@@ -245,6 +299,9 @@ impl Checker<'_> {
                     let else_returns = self.block(else_body, return_type, loop_depth)?;
                     returns |= then_returns && else_returns;
                 }
+                StatementKind::Match(expr, arms) => {
+                    returns |= self.check_match(expr, arms, return_type, loop_depth)?;
+                }
                 StatementKind::Command(name, expr) => {
                     let kind = self.expr(expr, None)?;
                     let expected = match name.as_str() {
@@ -303,6 +360,81 @@ impl Checker<'_> {
         Ok(returns)
     }
 
+    fn check_match(
+        &mut self,
+        expr: &Expr,
+        arms: &[MatchArm],
+        return_type: Option<&Type>,
+        loop_depth: usize,
+    ) -> Result<bool, Error> {
+        let kind = self.expr(expr, None)?;
+        let Type::Named(name) = &kind else {
+            return Err(Error::new(expr.location, "match requires an enum value"));
+        };
+        let program = self.program;
+        let definition = program
+            .enumerations
+            .get(name)
+            .ok_or_else(|| Error::new(expr.location, "match requires an enum value"))?;
+        let mut seen = HashSet::new();
+        let mut wildcard = false;
+        let mut all_return = !arms.is_empty();
+        for arm in arms {
+            if wildcard || seen.len() == definition.variants.len() {
+                return Err(Error::new(arm.location, "unreachable match arm"));
+            }
+            let mut bindings = HashMap::new();
+            if let Some(path) = &arm.variant {
+                let (enum_name, payload) = enum_variant(program, path, arm.location)?;
+                require(&Type::Named(enum_name.into()), &kind, arm.location)?;
+                if !seen.insert(path.rsplit_once("::").unwrap().1.to_owned()) {
+                    return Err(Error::new(
+                        arm.location,
+                        format!("duplicate match arm '{path}'"),
+                    ));
+                }
+                if arm.bindings.len() != payload.len() {
+                    return Err(Error::new(
+                        arm.location,
+                        format!(
+                            "pattern '{path}' expects {} bindings, got {}",
+                            payload.len(),
+                            arm.bindings.len()
+                        ),
+                    ));
+                }
+                for (binding, kind) in arm.bindings.iter().zip(payload) {
+                    if binding != "_" && bindings.insert(binding.clone(), kind.clone()).is_some() {
+                        return Err(Error::new(
+                            arm.location,
+                            format!("duplicate pattern binding '{binding}'"),
+                        ));
+                    }
+                }
+            } else {
+                wildcard = true;
+            }
+            self.scopes.push(bindings);
+            let result = self.validate(&arm.body, return_type, loop_depth);
+            self.scopes.pop();
+            all_return &= result?;
+        }
+        if !wildcard && seen.len() != definition.variants.len() {
+            let missing = definition
+                .variants
+                .keys()
+                .filter(|variant| !seen.contains(*variant))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Error::new(
+                expr.location,
+                format!("non-exhaustive match; missing variants: {missing}"),
+            ));
+        }
+        Ok(all_return)
+    }
+
     fn block(
         &mut self,
         body: &[Statement],
@@ -321,6 +453,16 @@ impl Checker<'_> {
             ExprKind::Quantity(_, kind) => kind.clone(),
             ExprKind::Boolean(_) => Type::Boolean,
             ExprKind::Variable(name) => self.variable(name, expr.location)?,
+            ExprKind::Variant(path) => {
+                let (name, payload) = enum_variant(self.program, path, expr.location)?;
+                if !payload.is_empty() {
+                    return Err(Error::new(
+                        expr.location,
+                        format!("variant '{path}' expects {} arguments", payload.len()),
+                    ));
+                }
+                Type::Named(name.into())
+            }
             ExprKind::Call(name, arguments) => {
                 let kind = self.call(name, arguments, expr.location)?;
                 if kind == Type::Void {
@@ -345,8 +487,7 @@ impl Checker<'_> {
                             format!("duplicate field '{field}'"),
                         ));
                     }
-                    let expected =
-                        self.field(&Type::Struct(name.clone()), field, value.location)?;
+                    let expected = self.field(&Type::Named(name.clone()), field, value.location)?;
                     self.expr(value, Some(&expected))?;
                 }
                 for (field, _) in &definition.fields {
@@ -357,7 +498,7 @@ impl Checker<'_> {
                         ));
                     }
                 }
-                Type::Struct(name.clone())
+                Type::Named(name.clone())
             }
             ExprKind::Array(elements) => {
                 let inner_expected = match expected {
@@ -485,6 +626,31 @@ impl Checker<'_> {
             return Ok(Type::Number);
         }
         let program = self.program;
+        if let Some((enum_name, _)) = name.rsplit_once("::") {
+            if program.enumerations.contains_key(enum_name) {
+                let (enum_name, payload) = enum_variant(program, name, location)?;
+                if arguments.len() != payload.len() {
+                    return Err(Error::new(
+                        location,
+                        format!(
+                            "variant '{name}' expects {} arguments, got {}",
+                            payload.len(),
+                            arguments.len()
+                        ),
+                    ));
+                }
+                for (argument, expected) in arguments.iter().zip(payload) {
+                    self.expr(argument, Some(expected))?;
+                }
+                return Ok(Type::Named(enum_name.into()));
+            }
+        }
+        if program.enumerations.contains_key(name) {
+            return Err(Error::new(
+                location,
+                format!("enum '{name}' requires a qualified variant"),
+            ));
+        }
         if let Some(definition) = program.structures.get(name) {
             if !arguments.is_empty() || !definition.fields.is_empty() {
                 return Err(Error::new(
@@ -492,7 +658,7 @@ impl Checker<'_> {
                     format!("struct '{name}' requires named fields"),
                 ));
             }
-            return Ok(Type::Struct(name.into()));
+            return Ok(Type::Named(name.into()));
         }
         let function = program
             .functions
@@ -513,6 +679,25 @@ impl Checker<'_> {
         }
         Ok(function.return_type.clone())
     }
+}
+
+fn enum_variant<'a>(
+    program: &'a Program,
+    path: &str,
+    location: Location,
+) -> Result<(&'a str, &'a [Type]), Error> {
+    let (name, variant) = path
+        .rsplit_once("::")
+        .ok_or_else(|| Error::new(location, "expected Enum::Variant pattern"))?;
+    let (name, definition) = program
+        .enumerations
+        .get_key_value(name)
+        .ok_or_else(|| Error::new(location, format!("unknown enum '{name}'")))?;
+    let payload = definition
+        .variants
+        .get(variant)
+        .ok_or_else(|| Error::new(location, format!("unknown variant '{variant}' in {name}")))?;
+    Ok((name, payload))
 }
 
 fn require(actual: &Type, expected: &Type, location: Location) -> Result<(), Error> {

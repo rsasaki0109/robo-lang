@@ -32,6 +32,7 @@ pub(crate) enum Kind {
     Colon,
     DoubleColon,
     Arrow,
+    FatArrow,
     Eof,
 }
 
@@ -72,7 +73,9 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Error> {
             '*' => Kind::Star,
             '/' => Kind::Slash,
             '=' => {
-                if scanner.consume('=') {
+                if scanner.consume('>') {
+                    Kind::FatArrow
+                } else if scanner.consume('=') {
                     Kind::EqualEqual
                 } else {
                     Kind::Equal

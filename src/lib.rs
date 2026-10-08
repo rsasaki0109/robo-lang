@@ -20,6 +20,20 @@
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
 //!
+//! Model typed robot states with exhaustive matching:
+//! ```
+//! let program = robo_lang::parse(
+//!     "enum State { Idle, Moving(distance) }
+//!      let state = State::Moving(50cm);
+//!      match state {
+//!          State::Idle => {},
+//!          State::Moving(d) => { move(d); },
+//!      }"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.5);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
+//!
 //! Configure static obstacles and use sensor feedback:
 //! ```
 //! use robo_lang::{Obstacle, World, parse, simulate_in_world};
