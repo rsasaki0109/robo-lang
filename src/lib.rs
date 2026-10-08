@@ -7,13 +7,26 @@
 //! assert!((result.robot.y - 1.0).abs() < 1e-9);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//!
+//! Configure static obstacles and use sensor feedback:
+//! ```
+//! use robo_lang::{Obstacle, World, parse, simulate_in_world};
+//! let world = World::new(vec![Obstacle::new(2.0, -1.0, 2.1, 1.0)?], 10.0)?;
+//! let program = parse("while distance_ahead() > 50cm { move(25cm); }")?;
+//! let result = simulate_in_world(&program, 1000, &world)?;
+//! assert_eq!(result.robot.x, 1.5);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
+mod builtins;
 mod lexer;
 mod parser;
 mod runtime;
 mod types;
+mod world;
 
 pub use parser::{Program, parse};
-pub use runtime::{Robot, Simulation, simulate};
+pub use runtime::{Robot, Simulation, simulate, simulate_in_world};
+pub use world::{Obstacle, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Location {

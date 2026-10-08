@@ -1,0 +1,21 @@
+// Run with: robo --obstacle 2 -1 2.1 1 examples/sensors.robo
+// Approach the wall, keeping a 30 cm gap with at most 10 cm per move.
+fn approach(gap: distance, step: distance) {
+    while distance_ahead() > gap {
+        let remaining = distance_ahead() - gap;
+        if remaining < step {
+            move(remaining);
+            break;
+        }
+        move(step);
+        wait(100ms);
+    }
+}
+
+speed(50cm/s);
+approach(30cm, 10cm);
+print("Obstacle approach complete!");
+print(position_x());
+print(position_y());
+print(heading());
+print(distance_ahead());

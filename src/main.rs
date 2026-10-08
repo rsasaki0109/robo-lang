@@ -1,11 +1,11 @@
-use robo_lang::{parse, simulate};
+use robo_lang::{Obstacle, World, parse, simulate_in_world};
 use std::{
     env, fs,
     io::{self, Read},
     process::ExitCode,
 };
 
-const HELP: &str = "Robo 0.1.0 — simulated robot programming language\n\nUsage: robo [--check] [--max-steps N] <file.robo | ->\n\n  --check        Validate syntax, variable bindings, and types without execution\n  --max-steps N  Statement/loop-iteration budget (default: 100000)\n  -              Read the program from stdin\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUnits: move = metres, turn = counterclockwise degrees,\n       speed = metres/second, wait = simulated seconds.\nSuffixes: m, cm, s, ms, deg, m/s, cm/s.\n";
+const HELP: &str = "Robo 0.1.0 — simulated robot programming language\n\nUsage: robo [options] <file.robo | ->\n\n  --check                 Validate syntax, bindings, and types without execution\n  --max-steps N           Execution step budget (default: 100000)\n  --obstacle X1 Y1 X2 Y2  Add a rectangle in metres (repeatable; X1<X2, Y1<Y2)\n  --sensor-range METRES   Maximum front sensing distance (default: 10)\n  -                       Read the program from stdin\n  -h, --help              Show this help\n  -V, --version           Show version\n\nUnits: move = metres, turn = counterclockwise degrees,\n       speed = metres/second, wait = simulated seconds.\nSuffixes: m, cm, s, ms, deg, m/s, cm/s.\n";
 
 fn main() -> ExitCode {
     match run() {
@@ -21,6 +21,8 @@ fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let mut check = false;
     let mut max_steps = 100_000;
+    let mut obstacles = Vec::new();
+    let mut sensor_range = 10.0;
     let mut path = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -43,6 +45,27 @@ fn run() -> Result<(), String> {
                     return Err("--max-steps requires a positive integer".into());
                 }
             }
+            "--obstacle" => {
+                let mut bounds = [0.0; 4];
+                for bound in &mut bounds {
+                    *bound = args
+                        .next()
+                        .ok_or("--obstacle requires four numeric coordinates in metres")?
+                        .parse::<f64>()
+                        .map_err(|_| "--obstacle requires four numeric coordinates in metres")?;
+                }
+                obstacles.push(
+                    Obstacle::new(bounds[0], bounds[1], bounds[2], bounds[3])
+                        .map_err(|error| format!("--obstacle: {}", error.message))?,
+                );
+            }
+            "--sensor-range" => {
+                sensor_range = args
+                    .next()
+                    .ok_or("--sensor-range requires a positive number in metres")?
+                    .parse::<f64>()
+                    .map_err(|_| "--sensor-range requires a positive number in metres")?;
+            }
             _ if arg.starts_with('-') && arg != "-" => {
                 return Err(format!("unknown option '{arg}'\n{HELP}"));
             }
@@ -53,6 +76,8 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    let world = World::new(obstacles, sensor_range)
+        .map_err(|error| format!("--sensor-range: {}", error.message))?;
     let path = path.ok_or_else(|| format!("missing input file\n{HELP}"))?;
     let mut source = String::new();
     if path == "-" {
@@ -67,7 +92,8 @@ fn run() -> Result<(), String> {
         println!("{path}: OK");
         return Ok(());
     }
-    let simulation = simulate(&program, max_steps).map_err(|error| format!("{path}:{error}"))?;
+    let simulation = simulate_in_world(&program, max_steps, &world)
+        .map_err(|error| format!("{path}:{error}"))?;
     for line in simulation.output {
         println!("{line}");
     }

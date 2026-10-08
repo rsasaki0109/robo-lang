@@ -1,5 +1,6 @@
 use crate::{
     Error, Location,
+    builtins::sensor_type,
     lexer::{Kind, Token, lex},
     types::Type,
 };
@@ -30,6 +31,9 @@ pub(crate) enum StatementKind {
     Let(String, Expr),
     Assign(String, Expr),
     Repeat(Expr, Vec<Statement>),
+    While(Expr, Vec<Statement>),
+    Break,
+    Continue,
     If(Expr, Vec<Statement>, Vec<Statement>),
     Command(String, Expr),
     PrintText(String),
@@ -79,7 +83,7 @@ pub fn parse(source: &str) -> Result<Program, Error> {
             statements.push(parser.statement(0)?);
         }
     }
-    validate(&statements, &mut vec![HashMap::new()], &functions, None)?;
+    validate(&statements, &mut vec![HashMap::new()], &functions, None, 0)?;
     for (name, function) in &functions {
         let mut scopes = vec![function.parameters.iter().cloned().collect()];
         let returns = validate(
@@ -87,6 +91,7 @@ pub fn parse(source: &str) -> Result<Program, Error> {
             &mut scopes,
             &functions,
             Some(function.return_type),
+            0,
         )?;
         if function.return_type != Type::Void && !returns {
             return Err(Error::new(
@@ -132,7 +137,17 @@ impl Parser {
         if let Kind::Name(name) = token.kind {
             if matches!(
                 name.as_str(),
-                "let" | "repeat" | "if" | "else" | "true" | "false" | "fn" | "return"
+                "let"
+                    | "repeat"
+                    | "if"
+                    | "else"
+                    | "true"
+                    | "false"
+                    | "fn"
+                    | "return"
+                    | "while"
+                    | "break"
+                    | "continue"
             ) {
                 return Err(Error::new(
                     token.location,
@@ -147,10 +162,10 @@ impl Parser {
     fn function(&mut self) -> Result<(String, Function), Error> {
         let location = self.take().location;
         let name = self.name()?;
-        if is_builtin(&name) {
+        if is_command(&name) || sensor_type(&name).is_some() {
             return Err(Error::new(
                 location,
-                "function name conflicts with a built-in command",
+                "function name conflicts with a built-in command or sensor",
             ));
         }
         self.expect(Kind::LeftParen, "'('")?;
@@ -275,6 +290,19 @@ impl Parser {
                 self.expect(Kind::LeftBrace, "'{'")?;
                 StatementKind::Repeat(count, self.block(depth + 1)?)
             }
+            "while" => {
+                let condition = self.expr(0, 0)?;
+                self.expect(Kind::LeftBrace, "'{'")?;
+                StatementKind::While(condition, self.block(depth + 1)?)
+            }
+            "break" | "continue" => {
+                self.expect(Kind::Semicolon, "';'")?;
+                if name == "break" {
+                    StatementKind::Break
+                } else {
+                    StatementKind::Continue
+                }
+            }
             "if" => {
                 let condition = self.expr(0, 0)?;
                 self.expect(Kind::LeftBrace, "'{'")?;
@@ -334,7 +362,7 @@ impl Parser {
                     StatementKind::PrintText(text)
                 } else {
                     let mut arguments = self.arguments(0)?;
-                    if is_builtin(&name) {
+                    if is_command(&name) {
                         if arguments.len() != 1 {
                             return Err(Error::new(
                                 token.location,
@@ -481,6 +509,7 @@ fn validate(
     scopes: &mut Scopes,
     functions: &BTreeMap<String, Function>,
     return_type: Option<Type>,
+    loop_depth: usize,
 ) -> Result<bool, Error> {
     let mut returns = false;
     for statement in statements {
@@ -519,7 +548,23 @@ fn validate(
                     Type::Number,
                     expr.location,
                 )?;
-                validate_block(body, scopes, functions, return_type)?;
+                validate_block(body, scopes, functions, return_type, loop_depth + 1)?;
+            }
+            StatementKind::While(expr, body) => {
+                require(
+                    validate_expr(expr, scopes, functions)?,
+                    Type::Boolean,
+                    expr.location,
+                )?;
+                validate_block(body, scopes, functions, return_type, loop_depth + 1)?;
+            }
+            StatementKind::Break | StatementKind::Continue => {
+                if loop_depth == 0 {
+                    return Err(Error::new(
+                        statement.location,
+                        "break and continue are only allowed inside a loop in the same function",
+                    ));
+                }
             }
             StatementKind::If(expr, then_body, else_body) => {
                 require(
@@ -527,8 +572,10 @@ fn validate(
                     Type::Boolean,
                     expr.location,
                 )?;
-                let then_returns = validate_block(then_body, scopes, functions, return_type)?;
-                let else_returns = validate_block(else_body, scopes, functions, return_type)?;
+                let then_returns =
+                    validate_block(then_body, scopes, functions, return_type, loop_depth)?;
+                let else_returns =
+                    validate_block(else_body, scopes, functions, return_type, loop_depth)?;
                 returns |= then_returns && else_returns;
             }
             StatementKind::Command(name, expr) => {
@@ -593,9 +640,10 @@ fn validate_block(
     scopes: &mut Scopes,
     functions: &BTreeMap<String, Function>,
     return_type: Option<Type>,
+    loop_depth: usize,
 ) -> Result<bool, Error> {
     scopes.push(HashMap::new());
-    let result = validate(body, scopes, functions, return_type);
+    let result = validate(body, scopes, functions, return_type, loop_depth);
     scopes.pop();
     result
 }
@@ -688,7 +736,7 @@ fn validate_expr(
     }
 }
 
-fn is_builtin(name: &str) -> bool {
+fn is_command(name: &str) -> bool {
     matches!(name, "move" | "turn" | "wait" | "speed" | "print")
 }
 
@@ -699,6 +747,18 @@ fn validate_call(
     scopes: &Scopes,
     functions: &BTreeMap<String, Function>,
 ) -> Result<Type, Error> {
+    if let Some(kind) = sensor_type(name) {
+        if !arguments.is_empty() {
+            return Err(Error::new(
+                location,
+                format!(
+                    "sensor '{name}' expects 0 arguments, got {}",
+                    arguments.len()
+                ),
+            ));
+        }
+        return Ok(kind);
+    }
     let function = functions
         .get(name)
         .ok_or_else(|| Error::new(location, format!("unknown function '{name}'")))?;

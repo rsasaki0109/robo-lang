@@ -1,8 +1,10 @@
 use crate::{
     Error, Location, Program,
+    builtins::sensor_type,
     lexer::Kind,
     parser::{Expr, ExprKind, Function, Statement, StatementKind},
     types::Type,
+    world::{World, direction},
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -41,6 +43,22 @@ pub struct Simulation {
 /// Execute a validated program with a statement/loop-iteration budget.
 /// Waiting advances simulated time without sleeping or accessing hardware.
 pub fn simulate(program: &Program, max_steps: usize) -> Result<Simulation, Error> {
+    simulate_in_world(program, max_steps, &World::default())
+}
+
+/// Execute with a configured world. The robot starts at the origin and cannot
+/// enter or touch an obstacle; front sensing is a bounded, noiseless ray.
+pub fn simulate_in_world(
+    program: &Program,
+    max_steps: usize,
+    world: &World,
+) -> Result<Simulation, Error> {
+    if world.contains(0.0, 0.0) {
+        return Err(Error::new(
+            Location { line: 1, column: 1 },
+            "robot starts inside or on an obstacle",
+        ));
+    }
     let mut runner = Runner {
         result: Simulation {
             robot: Robot::default(),
@@ -52,6 +70,7 @@ pub fn simulate(program: &Program, max_steps: usize) -> Result<Simulation, Error
         functions: &program.functions,
         call_depth: 0,
         execution_depth: 0,
+        world,
     };
     runner.run(&program.statements)?;
     Ok(runner.result)
@@ -64,6 +83,7 @@ struct Runner<'a> {
     functions: &'a BTreeMap<String, Function>,
     call_depth: usize,
     execution_depth: usize,
+    world: &'a World,
 }
 
 impl Runner<'_> {
@@ -185,6 +205,18 @@ impl Runner<'_> {
         location: Location,
     ) -> Result<Option<Value>, Error> {
         self.tick(location)?;
+        if let Some(kind) = sensor_type(name) {
+            let robot = self.result.robot;
+            let value = match name {
+                "position_x" => robot.x,
+                "position_y" => robot.y,
+                "heading" => robot.heading,
+                "elapsed" => robot.elapsed,
+                "distance_ahead" => self.world.distance_ahead(robot.x, robot.y, robot.heading),
+                _ => unreachable!(),
+            };
+            return Ok(Some(Value::Number(value, kind)));
+        }
         if self.call_depth >= 64 {
             return Err(Error::new(location, "function call depth exceeds 64"));
         }
@@ -208,8 +240,11 @@ impl Runner<'_> {
             let result = self.run(&function.body);
             self.scopes = caller_scopes;
             match result? {
-                Flow::Continue => Ok(None),
+                Flow::Next => Ok(None),
                 Flow::Return(value) => Ok(value),
+                Flow::Break | Flow::Continue => {
+                    Err(Error::new(location, "loop control escaped a function"))
+                }
             }
         })();
         self.call_depth -= 1;
@@ -256,12 +291,26 @@ impl Runner<'_> {
                     }
                     for _ in 0..count as usize {
                         self.tick(statement.location)?;
-                        let flow = self.scoped(body)?;
-                        if matches!(flow, Flow::Return(_)) {
-                            return Ok(flow);
+                        match self.scoped(body)? {
+                            flow @ Flow::Return(_) => return Ok(flow),
+                            Flow::Break => break,
+                            Flow::Continue | Flow::Next => {}
                         }
                     }
                 }
+                StatementKind::While(expr, body) => loop {
+                    self.tick(statement.location)?;
+                    if !self.boolean(expr)? {
+                        break;
+                    }
+                    match self.scoped(body)? {
+                        flow @ Flow::Return(_) => return Ok(flow),
+                        Flow::Break => break,
+                        Flow::Continue | Flow::Next => {}
+                    }
+                },
+                StatementKind::Break => return Ok(Flow::Break),
+                StatementKind::Continue => return Ok(Flow::Continue),
                 StatementKind::If(expr, then_body, else_body) => {
                     let body = if self.boolean(expr)? {
                         then_body
@@ -269,7 +318,7 @@ impl Runner<'_> {
                         else_body
                     };
                     let flow = self.scoped(body)?;
-                    if matches!(flow, Flow::Return(_)) {
+                    if !matches!(flow, Flow::Next) {
                         return Ok(flow);
                     }
                 }
@@ -295,16 +344,25 @@ impl Runner<'_> {
                 }
             }
         }
-        Ok(Flow::Continue)
+        Ok(Flow::Next)
     }
     fn command(&mut self, name: &str, value: f64, location: Location) -> Result<(), Error> {
         let robot = &mut self.result.robot;
         match name {
             "move" => {
-                let radians = robot.heading.to_radians();
-                robot.x += value * radians.cos();
-                robot.y += value * radians.sin();
-                robot.elapsed += value.abs() / robot.speed;
+                let (dx, dy) = direction(robot.heading);
+                let new_x = robot.x + value * dx;
+                let new_y = robot.y + value * dy;
+                let new_time = robot.elapsed + value.abs() / robot.speed;
+                if ![new_x, new_y, new_time].iter().all(|v| v.is_finite()) {
+                    return Err(Error::new(location, "robot state exceeds numeric range"));
+                }
+                if self.world.collides(robot.x, robot.y, robot.heading, value) {
+                    return Err(Error::new(location, "movement intersects an obstacle"));
+                }
+                robot.x = new_x;
+                robot.y = new_y;
+                robot.elapsed = new_time;
             }
             "turn" => robot.heading = (robot.heading + value.rem_euclid(360.0)).rem_euclid(360.0),
             "speed" if value <= 0.0 => return Err(Error::new(location, "speed must be positive")),
@@ -359,6 +417,8 @@ impl Value {
 
 #[derive(Debug)]
 enum Flow {
+    Next,
+    Break,
     Continue,
     Return(Option<Value>),
 }

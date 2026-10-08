@@ -170,3 +170,102 @@ fn check_mode_rejects_unit_mismatches_and_normalizes_valid_programs() {
     assert!(text.contains("0.25s\n"));
     assert!(text.contains("final: x=1.000 y=0.000 heading=0.000 time=2.500"));
 }
+
+#[test]
+fn sensor_example_stops_before_configured_obstacle() {
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--obstacle", "2", "-1", "2.1", "1"])
+        .arg(format!(
+            "{}/examples/sensors.robo",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Obstacle approach complete!"));
+    assert!(text.contains("final: x=1.700 y=0.000 heading=0.000"));
+}
+
+#[test]
+fn repeated_obstacles_and_custom_sensor_range_work() {
+    let output = stdin_run(
+        &[
+            "--obstacle",
+            "5",
+            "-1",
+            "6",
+            "1",
+            "--obstacle",
+            "2",
+            "-1",
+            "3",
+            "1",
+            "--sensor-range",
+            "4",
+        ],
+        "print(distance_ahead()); turn(90deg); print(distance_ahead());",
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("2m\n"));
+    assert!(text.contains("\n4m\n"));
+    let reverse = stdin_run(&["--obstacle", "-3", "-1", "-2", "1"], "move(-4m);");
+    assert!(!reverse.status.success());
+    assert!(reverse.stdout.is_empty());
+    assert!(
+        String::from_utf8(reverse.stderr)
+            .unwrap()
+            .contains("movement intersects an obstacle")
+    );
+}
+
+#[test]
+fn invalid_world_arguments_fail_including_check_mode() {
+    for args in [
+        vec!["--obstacle"],
+        vec!["--obstacle", "1", "2", "3"],
+        vec!["--obstacle", "a", "0", "1", "1"],
+        vec!["--obstacle", "0", "0", "0", "1"],
+        vec!["--obstacle", "1", "0", "0", "1"],
+        vec!["--obstacle", "0", "0", "inf", "1"],
+        vec!["--obstacle", "NaN", "0", "1", "1"],
+        vec!["--sensor-range"],
+        vec!["--sensor-range", "0"],
+        vec!["--sensor-range", "-1"],
+        vec!["--sensor-range", "inf"],
+        vec!["--sensor-range", "NaN"],
+        vec!["--sensor-range", "1m"],
+        vec!["--check", "--sensor-range", "0"],
+    ] {
+        let output = stdin_run(&args, "");
+        assert!(!output.status.success(), "accepted {args:?}");
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn check_mode_validates_sensor_and_loop_types_without_simulation() {
+    let args = ["--check", "--obstacle", "0", "0", "1", "1"];
+    let output = stdin_run(&args, "while true { move(100m); break; }");
+    assert!(output.status.success()); // starting collisions are execution errors
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "-: OK\n");
+    for source in ["while distance_ahead() {}", "break;", "position_x(1);"] {
+        assert!(!stdin_run(&["--check"], source).status.success());
+    }
+    let output = stdin_run(&["--obstacle", "0", "0", "1", "1"], "");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("robot starts inside or on an obstacle")
+    );
+    let output = stdin_run(&["--max-steps", "10"], "while true {}");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("execution step limit exceeded")
+    );
+}

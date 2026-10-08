@@ -28,3 +28,5 @@ jobs:
         run: ./target/release/robo examples/functions.robo
       - name: Run unit-checked example
         run: ./target/release/robo examples/units.robo
+      - name: Run sensor feedback example
+        run: ./target/release/robo --obstacle 2 -1 2.1 1 examples/sensors.robo
