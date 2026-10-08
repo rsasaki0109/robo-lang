@@ -1,9 +1,9 @@
 use crate::{
     Error, Location, Program,
     lexer::Kind,
-    parser::{Expr, ExprKind, Statement, StatementKind},
+    parser::{Expr, ExprKind, Function, Statement, StatementKind},
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Robot {
@@ -47,18 +47,24 @@ pub fn simulate(program: &Program, max_steps: usize) -> Result<Simulation, Error
         },
         scopes: vec![HashMap::new()],
         max_steps,
+        functions: &program.functions,
+        call_depth: 0,
+        execution_depth: 0,
     };
     runner.run(&program.statements)?;
     Ok(runner.result)
 }
 
-struct Runner {
+struct Runner<'a> {
     result: Simulation,
     scopes: Vec<HashMap<String, Value>>,
     max_steps: usize,
+    functions: &'a BTreeMap<String, Function>,
+    call_depth: usize,
+    execution_depth: usize,
 }
 
-impl Runner {
+impl Runner<'_> {
     fn tick(&mut self, location: Location) -> Result<(), Error> {
         if self.result.steps >= self.max_steps {
             return Err(Error::new(location, "execution step limit exceeded"));
@@ -66,10 +72,26 @@ impl Runner {
         self.result.steps += 1;
         Ok(())
     }
-    fn eval(&self, expr: &Expr) -> Result<Value, Error> {
+    fn enter(&mut self, location: Location) -> Result<(), Error> {
+        if self.execution_depth >= 256 {
+            return Err(Error::new(location, "execution nesting exceeds 256"));
+        }
+        self.execution_depth += 1;
+        Ok(())
+    }
+    fn eval(&mut self, expr: &Expr) -> Result<Value, Error> {
+        self.enter(expr.location)?;
+        let result = self.eval_inner(expr);
+        self.execution_depth -= 1;
+        result
+    }
+    fn eval_inner(&mut self, expr: &Expr) -> Result<Value, Error> {
         let value = match &expr.kind {
             ExprKind::Number(value) => Value::Number(*value),
             ExprKind::Boolean(value) => Value::Boolean(*value),
+            ExprKind::Call(name, arguments) => self
+                .call(name, arguments, expr.location)?
+                .ok_or_else(|| Error::new(expr.location, "function does not return a value"))?,
             ExprKind::Variable(name) => *self
                 .scopes
                 .iter()
@@ -122,22 +144,70 @@ impl Runner {
         }
         Ok(value)
     }
-    fn number(&self, expr: &Expr) -> Result<f64, Error> {
+    fn number(&mut self, expr: &Expr) -> Result<f64, Error> {
         self.eval(expr)?.number(expr.location)
     }
-    fn boolean(&self, expr: &Expr) -> Result<bool, Error> {
+    fn boolean(&mut self, expr: &Expr) -> Result<bool, Error> {
         match self.eval(expr)? {
             Value::Boolean(value) => Ok(value),
             _ => Err(Error::new(expr.location, "expected boolean")),
         }
     }
-    fn scoped(&mut self, body: &[Statement]) -> Result<(), Error> {
+    fn scoped(&mut self, body: &[Statement]) -> Result<Flow, Error> {
         self.scopes.push(HashMap::new());
         let result = self.run(body);
         self.scopes.pop();
         result
     }
-    fn run(&mut self, statements: &[Statement]) -> Result<(), Error> {
+    fn call(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        location: Location,
+    ) -> Result<Option<Value>, Error> {
+        self.tick(location)?;
+        if self.call_depth >= 64 {
+            return Err(Error::new(location, "function call depth exceeds 64"));
+        }
+        let functions = self.functions;
+        let function = functions
+            .get(name)
+            .ok_or_else(|| Error::new(location, format!("unknown function '{name}'")))?;
+        self.call_depth += 1;
+        let result = (|| {
+            let values = arguments
+                .iter()
+                .map(|argument| self.eval(argument))
+                .collect::<Result<Vec<_>, _>>()?;
+            let parameters = function
+                .parameters
+                .iter()
+                .map(|(name, _)| name.clone())
+                .zip(values)
+                .collect();
+            let caller_scopes = std::mem::replace(&mut self.scopes, vec![parameters]);
+            let result = self.run(&function.body);
+            self.scopes = caller_scopes;
+            match result? {
+                Flow::Continue => Ok(None),
+                Flow::Return(value) => Ok(value),
+            }
+        })();
+        self.call_depth -= 1;
+        result
+    }
+    fn run(&mut self, statements: &[Statement]) -> Result<Flow, Error> {
+        let location = statements
+            .first()
+            .map_or(Location { line: 1, column: 1 }, |statement| {
+                statement.location
+            });
+        self.enter(location)?;
+        let result = self.run_inner(statements);
+        self.execution_depth -= 1;
+        result
+    }
+    fn run_inner(&mut self, statements: &[Statement]) -> Result<Flow, Error> {
         for statement in statements {
             self.tick(statement.location)?;
             match &statement.kind {
@@ -167,7 +237,10 @@ impl Runner {
                     }
                     for _ in 0..count as usize {
                         self.tick(statement.location)?;
-                        self.scoped(body)?;
+                        let flow = self.scoped(body)?;
+                        if matches!(flow, Flow::Return(_)) {
+                            return Ok(flow);
+                        }
                     }
                 }
                 StatementKind::If(expr, then_body, else_body) => {
@@ -176,7 +249,10 @@ impl Runner {
                     } else {
                         else_body
                     };
-                    self.scoped(body)?;
+                    let flow = self.scoped(body)?;
+                    if matches!(flow, Flow::Return(_)) {
+                        return Ok(flow);
+                    }
                 }
                 StatementKind::Command(name, expr) if name == "print" => {
                     let value = self.eval(expr)?;
@@ -190,9 +266,17 @@ impl Runner {
                     self.command(name, value, statement.location)?;
                 }
                 StatementKind::PrintText(text) => self.result.output.push(text.clone()),
+                StatementKind::Call(name, arguments) => {
+                    self.call(name, arguments, statement.location)?;
+                }
+                StatementKind::Return(expr) => {
+                    return Ok(Flow::Return(
+                        expr.as_ref().map(|expr| self.eval(expr)).transpose()?,
+                    ));
+                }
             }
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
     fn command(&mut self, name: &str, value: f64, location: Location) -> Result<(), Error> {
         let robot = &mut self.result.robot;
@@ -246,4 +330,10 @@ impl Value {
             Self::Boolean(_) => Err(Error::new(location, "expected number")),
         }
     }
+}
+
+#[derive(Debug)]
+enum Flow {
+    Continue,
+    Return(Option<Value>),
 }

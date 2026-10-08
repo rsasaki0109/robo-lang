@@ -24,3 +24,5 @@ jobs:
         run: cargo build --release --locked --offline
       - name: Run square example
         run: ./target/release/robo examples/square.robo
+      - name: Run function example
+        run: ./target/release/robo examples/functions.robo

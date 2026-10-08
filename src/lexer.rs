@@ -24,6 +24,9 @@ pub(crate) enum Kind {
     LeftBrace,
     RightBrace,
     Semicolon,
+    Comma,
+    Colon,
+    Arrow,
     Eof,
 }
 
@@ -54,7 +57,13 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Error> {
                 continue;
             }
             '+' => Kind::Plus,
-            '-' => Kind::Minus,
+            '-' => {
+                if scanner.consume('>') {
+                    Kind::Arrow
+                } else {
+                    Kind::Minus
+                }
+            }
             '*' => Kind::Star,
             '/' => Kind::Slash,
             '=' => {
@@ -92,6 +101,8 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Error> {
             '{' => Kind::LeftBrace,
             '}' => Kind::RightBrace,
             ';' => Kind::Semicolon,
+            ',' => Kind::Comma,
+            ':' => Kind::Colon,
             '"' => Kind::Text(scanner.string(location)?),
             c if c.is_ascii_digit() => Kind::Number(scanner.number(c, location)?),
             c if c.is_ascii_alphabetic() || c == '_' => {

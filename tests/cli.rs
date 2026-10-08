@@ -129,3 +129,25 @@ fn check_mode_validates_condition_types_and_execution_uses_branches() {
             .contains("final: x=3.000 y=0.000")
     );
 }
+
+#[test]
+fn function_example_runs_and_invalid_signature_fails_check() {
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .arg(format!(
+            "{}/examples/functions.robo",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Reusable functions complete!"));
+    assert!(text.contains("final: x=0.000 y=0.000 heading=0.000 time=12.000"));
+    let invalid = stdin_run(&["--check"], "fn f(x: number) {} f(true);");
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8(invalid.stderr)
+            .unwrap()
+            .contains("expected number")
+    );
+}

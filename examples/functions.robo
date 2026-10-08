@@ -1,0 +1,20 @@
+// Reuse typed computations and robot procedures.
+fn doubled(value: number) -> number {
+    return value * 2;
+}
+
+fn square(side: number, clockwise: bool) {
+    let angle = 90;
+    if clockwise {
+        angle = -90;
+    }
+    repeat 4 {
+        move(side);
+        turn(angle);
+    }
+}
+
+speed(0.5);
+square(doubled(0.5), false);
+square(0.5, true);
+print("Reusable functions complete!");
