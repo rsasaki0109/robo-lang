@@ -139,7 +139,11 @@ def main():
 
         malicious = "</script><script>globalThis.pwned=1;</script><img src=x onerror=globalThis.pwned=2>__ROBO_DATA__ 日本語"
         escaped = malicious.replace("\\", "\\\\").replace('"', '\\"')
-        hostile = load("hostile", f'print("{escaped}");')
+        hostile = load("hostile", f'''struct Label {{ text: string }}
+            enum Message {{ Text(string) }}
+            fn echo(text: string) -> string {{ return text + ""; }}
+            let label = Label(text: "{escaped}");
+            match Message::Text(echo(label.text)) {{ Message::Text(text) => {{ print(text); }} }}''')
         assert hostile.locator("#log").inner_text() == malicious
         assert hostile.evaluate("() => typeof globalThis.pwned") == "undefined"
         assert hostile.locator("#log img, #log script").count() == 0
@@ -184,6 +188,24 @@ def main():
         assert states.locator("#x").inner_text() == "1.500 m"
         finite_geometry(states)
         print("PASS: enum state controller stops before obstacles and preserves playback")
+
+        strings = load("strings", Path("examples/strings.robo"))
+        assert strings.locator("#x").inner_text() == "1.500 m"
+        assert strings.locator("#elapsed").inner_text() == "3.000 s"
+        log = strings.locator("#log").inner_text()
+        assert "完了: R-01 🤖" in log
+        assert "現在位置 / 仕上げ: 1.5m" in log
+        assert "文字数: 6" in log and "先頭: R" in log
+        string_data = json.loads(strings.locator("#simulation-data").text_content())
+        assert len(string_data["frames"]) == 4
+        seek(strings, 0)
+        assert strings.locator("#x").inner_text() == "0.000 m"
+        seek(strings, 3)
+        assert strings.locator("#x").inner_text() == "1.500 m"
+        finite_geometry(strings)
+        if args.screenshots:
+            strings.screenshot(path=str(args.screenshots / "strings.png"), full_page=True)
+        print("PASS: typed Unicode task logs and sensor conversions preserve playback")
 
         assert not failures, failures
         assert not requests, requests

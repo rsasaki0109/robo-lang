@@ -354,7 +354,6 @@ impl Checker<'_> {
                     }
                     returns = true;
                 }
-                StatementKind::PrintText(_) => {}
             }
         }
         Ok(returns)
@@ -452,6 +451,7 @@ impl Checker<'_> {
             ExprKind::Number(_) => Type::Number,
             ExprKind::Quantity(_, kind) => kind.clone(),
             ExprKind::Boolean(_) => Type::Boolean,
+            ExprKind::Text(_) => Type::String,
             ExprKind::Variable(name) => self.variable(name, expr.location)?,
             ExprKind::Variant(path) => {
                 let (name, payload) = enum_variant(self.program, path, expr.location)?;
@@ -531,10 +531,16 @@ impl Checker<'_> {
             ExprKind::Index(base, index) => {
                 let kind = self.expr(base, None)?;
                 self.expr(index, Some(&Type::Number))?;
-                let Type::Array(inner) = kind else {
-                    return Err(Error::new(expr.location, "indexing requires an array"));
-                };
-                *inner
+                match kind {
+                    Type::Array(inner) => *inner,
+                    Type::String => Type::String,
+                    _ => {
+                        return Err(Error::new(
+                            expr.location,
+                            "indexing requires an array or string",
+                        ));
+                    }
+                }
             }
             ExprKind::Negate(inner) | ExprKind::Positive(inner) => {
                 let kind = self.expr(inner, None)?;
@@ -556,6 +562,20 @@ impl Checker<'_> {
                         require(&left_type, &Type::Boolean, left.location)?;
                         self.expr(right, Some(&Type::Boolean))?;
                         Type::Boolean
+                    }
+                    Kind::Plus
+                    | Kind::Less
+                    | Kind::LessEqual
+                    | Kind::Greater
+                    | Kind::GreaterEqual
+                        if left_type == Type::String =>
+                    {
+                        self.expr(right, Some(&Type::String))?;
+                        if *operator == Kind::Plus {
+                            Type::String
+                        } else {
+                            Type::Boolean
+                        }
                     }
                     Kind::Star | Kind::Slash => {
                         let right_type = self.expr(right, None)?;
@@ -615,15 +635,37 @@ impl Checker<'_> {
         }
         if name == "len" {
             if arguments.len() != 1 {
-                return Err(Error::new(location, "len expects 1 array argument"));
+                return Err(Error::new(
+                    location,
+                    "len expects 1 array or string argument",
+                ));
             }
             if matches!(&arguments[0].kind, ExprKind::Array(values) if values.is_empty()) {
                 return Ok(Type::Number);
             }
-            if !matches!(self.expr(&arguments[0], None)?, Type::Array(_)) {
-                return Err(Error::new(arguments[0].location, "len requires an array"));
+            if !matches!(
+                self.expr(&arguments[0], None)?,
+                Type::Array(_) | Type::String
+            ) {
+                return Err(Error::new(
+                    arguments[0].location,
+                    "len requires an array or string",
+                ));
             }
             return Ok(Type::Number);
+        }
+        if name == "str" {
+            if arguments.len() != 1 {
+                return Err(Error::new(location, "str expects 1 argument"));
+            }
+            let kind = self.expr(&arguments[0], None)?;
+            if !kind.numeric() && !matches!(kind, Type::Boolean | Type::String) {
+                return Err(Error::new(
+                    arguments[0].location,
+                    "str requires a number, quantity, boolean, or string",
+                ));
+            }
+            return Ok(Type::String);
         }
         let program = self.program;
         if let Some((enum_name, _)) = name.rsplit_once("::") {

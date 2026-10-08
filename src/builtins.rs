@@ -14,5 +14,5 @@ pub(crate) fn is_command(name: &str) -> bool {
 }
 
 pub(crate) fn is_builtin(name: &str) -> bool {
-    is_command(name) || sensor_type(name).is_some() || name == "len"
+    is_command(name) || sensor_type(name).is_some() || matches!(name, "len" | "str")
 }

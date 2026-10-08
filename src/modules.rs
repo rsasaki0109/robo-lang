@@ -171,7 +171,7 @@ impl<L: FnMut(&str, &str) -> Result<ModuleSource, String>> Compiler<L> {
                 || is_builtin(&import.alias)
                 || matches!(
                     import.alias.as_str(),
-                    "number" | "bool" | "distance" | "duration" | "angle"
+                    "number" | "bool" | "string" | "distance" | "duration" | "angle"
                 )
             {
                 return Err(Error::new(

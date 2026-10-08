@@ -491,6 +491,58 @@ fn symlink_import_aliases_share_nominal_types() {
 }
 
 #[test]
+fn text_logging_example_checks_runs_and_exports_unicode_output() {
+    let scratch = Scratch::new();
+    let path = format!("{}/examples/strings.robo", env!("CARGO_MANIFEST_DIR"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{:?}", check.stderr);
+    let destination = scratch.file("strings.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &destination, &path])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("完了: R-01 🤖"));
+    assert!(text.contains("final: x=1.500 y=0.000 heading=0.000 time=3.000"));
+    assert!(
+        std::fs::read_to_string(destination)
+            .unwrap()
+            .contains("現在位置 / 仕上げ: 1.5m")
+    );
+}
+
+#[test]
+fn check_mode_rejects_string_type_errors_and_leaves_bounds_for_runtime() {
+    for source in [
+        r#"let text: string = 1;"#,
+        r#"print("a" + 1);"#,
+        r#"print("a"[true]);"#,
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr).unwrap().contains("-:1:"));
+    }
+    let source = r#"print("🤖"[1]);"#;
+    assert!(stdin_run(&["--check"], source).status.success());
+    let scratch = Scratch::new();
+    let destination = scratch.file("invalid-index.html");
+    let output = stdin_run(&["--html", &destination], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("string index")
+    );
+    assert!(!std::path::Path::new(&destination).exists());
+}
+
+#[test]
 fn html_export_contains_executed_program_and_world() {
     let scratch = Scratch::new();
     let destination = scratch.file("viewer.html");

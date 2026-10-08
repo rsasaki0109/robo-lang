@@ -49,6 +49,11 @@ jobs:
           ./target/release/robo examples/states.robo
           ./target/release/robo --obstacle 2 -1 2.1 1 --html target/states.html examples/states.robo
           test -s target/states.html
+      - name: Check and run text logging
+        run: |
+          ./target/release/robo --check examples/strings.robo
+          ./target/release/robo --html target/strings.html examples/strings.robo
+          test -s target/strings.html
       - name: Upload sample viewer
         uses: actions/upload-artifact@v4
         with:
@@ -58,5 +63,6 @@ jobs:
             target/route.html
             target/modules.html
             target/states.html
+            target/strings.html
           if-no-files-found: error
           retention-days: 14

@@ -3,9 +3,10 @@ use crate::{
     builtins::{is_builtin, is_command},
     checker,
     lexer::{Kind, Token, lex},
+    text::TextValue,
     types::Type,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Debug)]
 pub struct Program {
@@ -77,7 +78,6 @@ pub(crate) enum StatementKind {
     If(Expr, Vec<Statement>, Vec<Statement>),
     Match(Expr, Vec<MatchArm>),
     Command(String, Expr),
-    PrintText(String),
     Call(String, Vec<Expr>),
     Evaluate(Expr),
     Return(Option<Expr>),
@@ -95,6 +95,7 @@ pub(crate) enum ExprKind {
     Number(f64),
     Quantity(f64, Type),
     Boolean(bool),
+    Text(Rc<TextValue>),
     Variable(String),
     Variant(String),
     Call(String, Vec<Expr>),
@@ -337,7 +338,7 @@ impl Parser {
         if is_builtin(&name)
             || matches!(
                 name.as_str(),
-                "number" | "bool" | "distance" | "duration" | "angle" | "speed"
+                "number" | "bool" | "string" | "distance" | "duration" | "angle" | "speed"
             )
         {
             return Err(Error::new(
@@ -382,7 +383,7 @@ impl Parser {
         if is_builtin(&name)
             || matches!(
                 name.as_str(),
-                "number" | "bool" | "distance" | "duration" | "angle"
+                "number" | "bool" | "string" | "distance" | "duration" | "angle"
             )
         {
             return Err(Error::new(
@@ -505,6 +506,7 @@ impl Parser {
         Ok(match name.as_str() {
             "number" => Type::Number,
             "bool" => Type::Boolean,
+            "string" => Type::String,
             "distance" => Type::Distance,
             "duration" => Type::Duration,
             "angle" => Type::Angle,
@@ -705,19 +707,7 @@ impl Parser {
             }
             _ => {
                 let name = self.qualified_tail(name)?;
-                let command = if name == "print"
-                    && self
-                        .tokens
-                        .get(self.cursor + 1)
-                        .is_some_and(|token| matches!(token.kind, Kind::Text(_)))
-                {
-                    self.expect(Kind::LeftParen, "'('")?;
-                    let Kind::Text(text) = self.take().kind else {
-                        unreachable!()
-                    };
-                    self.expect(Kind::RightParen, "')'")?;
-                    StatementKind::PrintText(text)
-                } else if !is_command(&name) {
+                let command = if !is_command(&name) {
                     let expr = self.call_expr(name, token.location, 0)?;
                     match expr.kind {
                         ExprKind::Call(name, arguments) => StatementKind::Call(name, arguments),
@@ -751,6 +741,11 @@ impl Parser {
         }
         let token = self.take();
         let mut left = match token.kind {
+            Kind::Text(text) => Expr {
+                location: token.location,
+                kind: ExprKind::Text(Rc::new(TextValue::new(text, token.location)?)),
+                height: 1,
+            },
             Kind::Number(number) => Expr {
                 location: token.location,
                 kind: ExprKind::Number(number),

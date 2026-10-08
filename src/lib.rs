@@ -43,12 +43,22 @@
 //! assert_eq!(result.robot.x, 1.5);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! String values support Unicode text, concatenation, and explicit conversion:
+//! ```
+//! let program = robo_lang::parse(
+//!     "let name: string = \"🤖日本\";
+//!      print(name[0] + \" / \" + str(len(name)));"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.output, ["🤖 / 3"]);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
 mod lexer;
 mod modules;
 mod parser;
 mod runtime;
+mod text;
 mod types;
 mod viewer;
 mod world;

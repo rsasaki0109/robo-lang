@@ -1,4 +1,4 @@
-use crate::{Error, Location, types::Type};
+use crate::{Error, Location, text::MAX_STRING_BYTES, types::Type};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Kind {
@@ -246,11 +246,16 @@ impl Scanner<'_> {
                 '\\' => match self.next() {
                     Some('n') => text.push('\n'),
                     Some('t') => text.push('\t'),
+                    Some('r') => text.push('\r'),
+                    Some('0') => text.push('\0'),
                     Some('"') => text.push('"'),
                     Some('\\') => text.push('\\'),
                     _ => return Err(Error::new(location, "invalid string escape")),
                 },
                 _ => text.push(c),
+            }
+            if text.len() > MAX_STRING_BYTES {
+                return Err(Error::new(location, "string exceeds 65536 UTF-8 bytes"));
             }
         }
         Err(Error::new(location, "unterminated string"))

@@ -22,6 +22,67 @@ fn compile(entry: &str, files: &[(&str, &str)]) -> Result<Program, Error> {
 }
 
 #[test]
+fn imported_functions_records_and_enums_preserve_string_types() {
+    let program = compile(
+        r#"import "labels" as log;
+        let task: log::Task = log::Task(name: "前進");
+        let event = log::Event::Text(log::label(task));
+        match event { log::Event::Text(text) => { print(text); } }
+        print(log::echo("🤖日本")[1]);"#,
+        &[(
+            "labels",
+            r#"struct Task { name: string } enum Event { Text(string) }
+        fn label(task: Task) -> string { return "task:" + task.name; }
+        fn echo(text: string) -> string { return text; }"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        simulate(&program, 1000).unwrap().output,
+        ["task:前進", "日"]
+    );
+    let error = compile(
+        r#"import "labels" as log; log::echo(1);"#,
+        &[("labels", "fn echo(text: string) -> string { return text; }")],
+    )
+    .unwrap_err();
+    assert_eq!(error.source.as_deref(), Some("main.robo"));
+    assert!(error.message.contains("expected string"));
+}
+
+#[test]
+fn imported_string_errors_distinguish_function_body_from_caller_arguments() {
+    let error = compile(
+        r#"import "bad" as bad;"#,
+        &[("bad", r#"fn unused() -> string { return "x" + 1; }"#)],
+    )
+    .unwrap_err();
+    assert_eq!(error.source.as_deref(), Some("bad"));
+    let text = "a".repeat(40_000);
+    let helper = "fn double(text: string) -> string { return text + text; }";
+    for (argument, expected) in [
+        (format!("\"{text}\""), "bad"),
+        (format!("\"{text}\" + \"{text}\""), "main.robo"),
+    ] {
+        let program = compile(
+            &format!("import \"bad\" as bad; bad::double({argument});"),
+            &[("bad", helper)],
+        )
+        .unwrap();
+        let error = simulate(&program, 10_000).unwrap_err();
+        assert_eq!(error.source.as_deref(), Some(expected));
+        assert!(error.message.contains("65536 UTF-8 bytes"));
+    }
+}
+
+#[test]
+fn import_aliases_cannot_hide_the_string_type_or_conversion_builtin() {
+    for name in ["string", "str"] {
+        assert!(compile(&format!("import \"empty\" as {name};"), &[("empty", "")]).is_err());
+    }
+}
+
+#[test]
 fn typed_imports_cover_constructors_arrays_fields_and_empty_records() {
     let program = compile(
         r#"

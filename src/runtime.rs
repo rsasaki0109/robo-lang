@@ -6,6 +6,7 @@ use crate::{
         Access, Enumeration, Expr, ExprKind, Function, MatchArm, Place, Statement, StatementKind,
         Structure,
     },
+    text::{MAX_STRING_BYTES, TextValue},
     types::Type,
     world::{World, direction},
 };
@@ -184,6 +185,7 @@ impl Runner<'_> {
             ExprKind::Number(value) => Value::Number(*value, Type::Number),
             ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
+            ExprKind::Text(value) => Value::Text(Rc::clone(value)),
             ExprKind::Call(_, _) => unreachable!("calls are dispatched by eval"),
             ExprKind::Variant(path) => {
                 self.tick(expr.location)?;
@@ -204,13 +206,7 @@ impl Runner<'_> {
                 };
                 record.fields[name].clone()
             }
-            ExprKind::Index(base, index) => {
-                let Value::Array(array) = self.eval(base)? else {
-                    unreachable!()
-                };
-                let index = checked_index(self.number(index)?, array.values.len(), index.location)?;
-                array.values[index].clone()
-            }
+            ExprKind::Index(base, index) => self.eval_index(base, index)?,
             ExprKind::Negate(inner) => {
                 let (value, kind) = self.eval(inner)?.quantity(expr.location)?;
                 Value::Number(-value, kind)
@@ -226,6 +222,27 @@ impl Runner<'_> {
             ExprKind::Binary(_, _, _) => unreachable!("arithmetic is dispatched by eval"),
         };
         Ok(value)
+    }
+    fn eval_index(&mut self, base: &Expr, index: &Expr) -> Result<Value, Error> {
+        let base = self.eval(base)?;
+        let offset = self.number(index)?;
+        match base {
+            Value::Array(array) => {
+                let offset = checked_index(offset, array.values.len(), index.location)?;
+                Ok(array.values[offset].clone())
+            }
+            Value::Text(value) => {
+                let offset =
+                    checked_index_kind(offset, value.characters, index.location, "string")?;
+                self.spend(index.location, offset + 1)?;
+                let character = value.text.chars().nth(offset).unwrap();
+                Ok(Value::Text(Rc::new(TextValue::new(
+                    character.to_string(),
+                    index.location,
+                )?)))
+            }
+            _ => unreachable!("indexing was type checked"),
+        }
     }
     fn eval_array(&mut self, elements: &[Expr], location: Location) -> Result<Value, Error> {
         self.tick(location)?;
@@ -267,6 +284,9 @@ impl Runner<'_> {
     ) -> Result<Value, Error> {
         let left_value = self.eval(left)?;
         let right_value = self.eval(right)?;
+        if let (Value::Text(left), Value::Text(right)) = (&left_value, &right_value) {
+            return self.text_binary(left, operator, right, location);
+        }
         Ok(match operator {
             Kind::EqualEqual | Kind::NotEqual => {
                 self.spend(location, left_value.cells().max(right_value.cells()) - 1)?;
@@ -307,6 +327,35 @@ impl Runner<'_> {
             }
         })
     }
+    fn text_binary(
+        &mut self,
+        left: &TextValue,
+        operator: &Kind,
+        right: &TextValue,
+        location: Location,
+    ) -> Result<Value, Error> {
+        if *operator == Kind::Plus {
+            let length = left.text.len() + right.text.len();
+            if length > MAX_STRING_BYTES {
+                return Err(Error::new(location, "string exceeds 65536 UTF-8 bytes"));
+            }
+            self.spend(location, 1 + length.div_ceil(64))?;
+            let mut text = String::with_capacity(length);
+            text.push_str(&left.text);
+            text.push_str(&right.text);
+            return Ok(Value::Text(Rc::new(TextValue::new(text, location)?)));
+        }
+        self.spend(location, left.text.len().max(right.text.len()))?;
+        Ok(Value::Boolean(match operator {
+            Kind::EqualEqual => left.text == right.text,
+            Kind::NotEqual => left.text != right.text,
+            Kind::Less => left.text < right.text,
+            Kind::LessEqual => left.text <= right.text,
+            Kind::Greater => left.text > right.text,
+            Kind::GreaterEqual => left.text >= right.text,
+            _ => unreachable!("string operator was type checked"),
+        }))
+    }
     fn number(&mut self, expr: &Expr) -> Result<f64, Error> {
         self.eval(expr)?.number(expr.location)
     }
@@ -342,10 +391,21 @@ impl Runner<'_> {
             return Ok(Some(Value::Number(value, kind)));
         }
         if name == "len" {
-            let Value::Array(array) = self.eval(&arguments[0])? else {
-                unreachable!()
+            let length = match self.eval(&arguments[0])? {
+                Value::Array(array) => array.values.len(),
+                Value::Text(value) => value.characters,
+                _ => unreachable!("len argument was type checked"),
             };
-            return Ok(Some(Value::Number(array.values.len() as f64, Type::Number)));
+            return Ok(Some(Value::Number(length as f64, Type::Number)));
+        }
+        if name == "str" {
+            let value = self.eval(&arguments[0])?;
+            if matches!(value, Value::Text(_)) {
+                return Ok(Some(value));
+            }
+            let text = value.display();
+            self.spend(location, text.len().div_ceil(64))?;
+            return Ok(Some(Value::Text(Rc::new(TextValue::new(text, location)?))));
         }
         if let Some((enum_name, _)) = name.rsplit_once("::") {
             if self.enumerations.contains_key(enum_name) {
@@ -521,14 +581,20 @@ impl Runner<'_> {
             StatementKind::Assign(place, expr) => self.assign(place, expr, statement.location)?,
             StatementKind::Command(name, expr) if name == "print" => {
                 let value = self.eval(expr)?;
-                self.spend(expr.location, value.cells() - 1)?;
-                self.result.output.push(value.display());
+                let cost = match &value {
+                    Value::Text(text) => text.text.len().div_ceil(64).saturating_sub(1),
+                    _ => value.cells() - 1,
+                };
+                self.spend(expr.location, cost)?;
+                self.result.output.push(match value {
+                    Value::Text(text) => text.text.clone(),
+                    _ => value.display(),
+                });
             }
             StatementKind::Command(name, expr) => {
                 let value = self.number(expr)?;
                 self.command(name, value, statement.location)?;
             }
-            StatementKind::PrintText(text) => self.result.output.push(text.clone()),
             StatementKind::Evaluate(expr) => {
                 self.eval(expr)?;
             }
@@ -679,6 +745,7 @@ pub(crate) fn clean(value: f64) -> f64 {
 enum Value {
     Number(f64, Type),
     Boolean(bool),
+    Text(Rc<TextValue>),
     Array(Rc<ArrayValue>),
     Struct(Rc<StructValue>),
     Enum(Rc<EnumValue>),
@@ -707,6 +774,7 @@ struct EnumValue {
 impl Value {
     fn cells(&self) -> usize {
         match self {
+            Self::Text(value) => 1 + value.text.len(),
             Self::Array(array) => array.cells,
             Self::Struct(record) => record.cells,
             Self::Enum(value) => value.cells,
@@ -717,6 +785,7 @@ impl Value {
         match self {
             Self::Number(value, kind) => format!("{value}{}", kind.suffix()),
             Self::Boolean(value) => value.to_string(),
+            Self::Text(value) => format!("{:?}", value.text),
             Self::Array(array) => format!(
                 "[{}]",
                 array
@@ -788,14 +857,26 @@ fn cells<'a>(values: impl Iterator<Item = &'a Value>, location: Location) -> Res
 }
 
 fn checked_index(value: f64, length: usize, location: Location) -> Result<usize, Error> {
+    checked_index_kind(value, length, location, "array")
+}
+
+fn checked_index_kind(
+    value: f64,
+    length: usize,
+    location: Location,
+    kind: &str,
+) -> Result<usize, Error> {
     if length == 0 {
-        return Err(Error::new(location, "cannot index an empty array"));
+        return Err(Error::new(
+            location,
+            format!("cannot index an empty {kind}"),
+        ));
     }
     if value < 0.0 || value.fract() != 0.0 || value >= length as f64 {
         return Err(Error::new(
             location,
             format!(
-                "array index must be an integer from 0 to {} (length {length})",
+                "{kind} index must be an integer from 0 to {} (length {length})",
                 length.saturating_sub(1)
             ),
         ));

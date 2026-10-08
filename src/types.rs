@@ -4,6 +4,7 @@
 pub(crate) enum Type {
     Number,
     Boolean,
+    String,
     Void,
     Distance,
     Duration,
@@ -20,6 +21,7 @@ impl Type {
             Self::Array(inner) => return format!("[{}]", inner.name()),
             Self::Number => "number",
             Self::Boolean => "boolean",
+            Self::String => "string",
             Self::Void => "no return value",
             Self::Distance => "distance",
             Self::Duration => "duration",
