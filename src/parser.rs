@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub struct Program {
+    pub(crate) source: Option<String>,
     pub(crate) statements: Vec<Statement>,
     pub(crate) functions: BTreeMap<String, Function>,
     pub(crate) structures: BTreeMap<String, Structure>,
@@ -16,6 +17,7 @@ pub struct Program {
 
 #[derive(Debug)]
 pub(crate) struct Structure {
+    pub source: Option<String>,
     pub location: Location,
     pub fields: Vec<(String, Type)>,
 }
@@ -34,6 +36,7 @@ pub(crate) enum Access {
 
 #[derive(Debug)]
 pub(crate) struct Function {
+    pub source: Option<String>,
     pub location: Location,
     pub parameters: Vec<(String, Type)>,
     pub return_type: Type,
@@ -88,15 +91,60 @@ pub(crate) enum ExprKind {
 
 /// Parse syntax and validate bindings and types, including unexecuted branches.
 pub fn parse(source: &str) -> Result<Program, Error> {
+    let parsed = parse_module(source)?;
+    if let Some(import) = parsed.imports.first() {
+        return Err(Error::new(
+            import.location,
+            "imports require parse_file or parse_with_loader",
+        ));
+    }
+    checker::check(&parsed.program)?;
+    Ok(parsed.program)
+}
+
+pub(crate) struct Import {
+    pub location: Location,
+    pub path: String,
+    pub alias: String,
+}
+
+pub(crate) struct ParsedModule {
+    pub program: Program,
+    pub imports: Vec<Import>,
+    pub tokens: usize,
+}
+
+pub(crate) fn parse_module(source: &str) -> Result<ParsedModule, Error> {
     let mut parser = Parser {
         tokens: lex(source)?,
         cursor: 0,
     };
+    let tokens = parser.tokens.len() - 1;
+    let mut imports = Vec::new();
     let mut statements = Vec::new();
     let mut functions = BTreeMap::new();
     let mut structures = BTreeMap::new();
     while parser.peek().kind != Kind::Eof {
-        if parser.peek().kind == Kind::Name("fn".into()) {
+        if parser.peek().kind == Kind::Name("import".into()) {
+            let location = parser.take().location;
+            let Kind::Text(path) = parser.take().kind else {
+                return Err(Error::new(location, "expected quoted import path"));
+            };
+            if path.is_empty() || path.contains('\0') {
+                return Err(Error::new(
+                    location,
+                    "import path must be nonempty and contain no NUL",
+                ));
+            }
+            parser.expect(Kind::Name("as".into()), "'as'")?;
+            let alias = parser.name()?;
+            parser.expect(Kind::Semicolon, "';'")?;
+            imports.push(Import {
+                location,
+                path,
+                alias,
+            });
+        } else if parser.peek().kind == Kind::Name("fn".into()) {
             let (name, function) = parser.function()?;
             if functions.contains_key(&name) {
                 return Err(Error::new(
@@ -119,12 +167,16 @@ pub fn parse(source: &str) -> Result<Program, Error> {
         }
     }
     let program = Program {
+        source: None,
         statements,
         functions,
         structures,
     };
-    checker::check(&program)?;
-    Ok(program)
+    Ok(ParsedModule {
+        program,
+        imports,
+        tokens,
+    })
 }
 
 struct Parser {
@@ -170,6 +222,8 @@ impl Parser {
                     | "break"
                     | "continue"
                     | "struct"
+                    | "import"
+                    | "as"
             ) {
                 return Err(Error::new(
                     token.location,
@@ -180,6 +234,14 @@ impl Parser {
         } else {
             Err(Error::new(token.location, "expected identifier"))
         }
+    }
+    fn qualified_tail(&mut self, mut name: String) -> Result<String, Error> {
+        while self.peek().kind == Kind::DoubleColon {
+            self.take();
+            name.push_str("::");
+            name.push_str(&self.name()?);
+        }
+        Ok(name)
     }
     fn function(&mut self) -> Result<(String, Function), Error> {
         let location = self.take().location;
@@ -229,6 +291,7 @@ impl Parser {
         Ok((
             name,
             Function {
+                source: None,
                 location,
                 parameters,
                 return_type,
@@ -272,7 +335,14 @@ impl Parser {
             self.take();
         }
         self.expect(Kind::RightBrace, "'}'")?;
-        Ok((name, Structure { location, fields }))
+        Ok((
+            name,
+            Structure {
+                source: None,
+                location,
+                fields,
+            },
+        ))
     }
     fn type_name(&mut self, depth: usize) -> Result<Type, Error> {
         if depth > 32 {
@@ -291,6 +361,7 @@ impl Parser {
         let name = self
             .name()
             .map_err(|_| Error::new(location, "expected type"))?;
+        let name = self.qualified_tail(name)?;
         Ok(match name.as_str() {
             "number" => Type::Number,
             "bool" => Type::Boolean,
@@ -442,10 +513,10 @@ impl Parser {
                 };
                 StatementKind::If(condition, then_body, else_body)
             }
-            "fn" | "struct" => {
+            "fn" | "struct" | "import" => {
                 return Err(Error::new(
                     token.location,
-                    "functions and structs may only be declared at top level",
+                    "functions, structs, and imports may only be declared at top level",
                 ));
             }
             "return" => {
@@ -488,6 +559,7 @@ impl Parser {
                 StatementKind::Assign(Place { name, accesses }, expr)
             }
             _ => {
+                let name = self.qualified_tail(name)?;
                 let command = if name == "print"
                     && self
                         .tokens
@@ -549,7 +621,14 @@ impl Parser {
                 kind: ExprKind::Boolean(name == "true"),
                 height: 1,
             },
-            Kind::Name(name) if self.peek().kind == Kind::LeftParen => {
+            Kind::Name(name) if matches!(self.peek().kind, Kind::LeftParen | Kind::DoubleColon) => {
+                let name = self.qualified_tail(name)?;
+                if self.peek().kind != Kind::LeftParen {
+                    return Err(Error::new(
+                        token.location,
+                        "qualified names require a call or constructor",
+                    ));
+                }
                 self.call_expr(name, token.location, depth)?
             }
             Kind::LeftBracket => {

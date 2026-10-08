@@ -2,7 +2,7 @@ use crate::{
     Error, Location, Program,
     builtins::sensor_type,
     lexer::Kind,
-    parser::{Access, Expr, ExprKind, Function, Statement, StatementKind, Structure},
+    parser::{Access, Expr, ExprKind, Function, Place, Statement, StatementKind, Structure},
     types::Type,
     world::{World, direction},
 };
@@ -58,11 +58,12 @@ pub enum Action {
 }
 
 /// State after an action, with its source location and execution step.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub robot: Robot,
     pub action: Action,
     pub location: Option<Location>,
+    pub source: Option<String>,
     pub step: usize,
 }
 
@@ -94,6 +95,7 @@ pub fn simulate_in_world(
                 robot: Robot::default(),
                 action: Action::Start,
                 location: None,
+                source: None,
                 step: 0,
             }],
         },
@@ -104,6 +106,7 @@ pub fn simulate_in_world(
         call_depth: 0,
         execution_depth: 0,
         world,
+        source: program.source.as_deref(),
     };
     runner.run(&program.statements)?;
     Ok(runner.result)
@@ -118,6 +121,7 @@ struct Runner<'a> {
     call_depth: usize,
     execution_depth: usize,
     world: &'a World,
+    source: Option<&'a str>,
 }
 
 impl Runner<'_> {
@@ -140,18 +144,42 @@ impl Runner<'_> {
     }
     fn eval(&mut self, expr: &Expr) -> Result<Value, Error> {
         self.enter(expr.location)?;
-        let result = self.eval_inner(expr);
+        // Calls use a small frame instead of retaining all aggregate/arithmetic
+        // temporaries throughout a recursive function invocation.
+        let result = match &expr.kind {
+            ExprKind::Call(name, arguments) => {
+                self.call(name, arguments, expr.location).and_then(|value| {
+                    value.ok_or_else(|| {
+                        Error::new(expr.location, "function does not return a value")
+                    })
+                })
+            }
+            ExprKind::Binary(left, operator, right)
+                if !matches!(operator, Kind::And | Kind::Or) =>
+            {
+                self.eval_binary(left, operator, right, expr.location)
+            }
+            _ => self.eval_inner(expr),
+        }
+        .map_err(|e| e.in_source(self.source));
         self.execution_depth -= 1;
-        result
+        let value = result?;
+        if let Value::Number(number, _) = &value {
+            if !number.is_finite() {
+                return Err(
+                    Error::new(expr.location, "arithmetic result must be finite")
+                        .in_source(self.source),
+                );
+            }
+        }
+        Ok(value)
     }
     fn eval_inner(&mut self, expr: &Expr) -> Result<Value, Error> {
         let value = match &expr.kind {
             ExprKind::Number(value) => Value::Number(*value, Type::Number),
             ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
-            ExprKind::Call(name, arguments) => self
-                .call(name, arguments, expr.location)?
-                .ok_or_else(|| Error::new(expr.location, "function does not return a value"))?,
+            ExprKind::Call(_, _) => unreachable!("calls are dispatched by eval"),
             ExprKind::Variable(name) => self
                 .scopes
                 .iter()
@@ -159,30 +187,8 @@ impl Runner<'_> {
                 .find_map(|scope| scope.get(name))
                 .cloned()
                 .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'")))?,
-            ExprKind::Array(elements) => {
-                self.tick(expr.location)?;
-                self.spend(expr.location, elements.len())?;
-                let values = elements
-                    .iter()
-                    .map(|element| self.eval(element))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let cells = cells(values.iter(), expr.location)?;
-                Value::Array(Rc::new(ArrayValue { values, cells }))
-            }
-            ExprKind::Construct(name, fields) => {
-                self.tick(expr.location)?;
-                self.spend(expr.location, fields.len())?;
-                let mut values = BTreeMap::new();
-                for (field, value) in fields {
-                    values.insert(field.clone(), self.eval(value)?);
-                }
-                let cells = cells(values.values(), expr.location)?;
-                Value::Struct(Rc::new(StructValue {
-                    name: name.clone(),
-                    fields: values,
-                    cells,
-                }))
-            }
+            ExprKind::Array(elements) => self.eval_array(elements, expr.location)?,
+            ExprKind::Construct(name, fields) => self.eval_record(name, fields, expr.location)?,
             ExprKind::Field(base, name) => {
                 let Value::Struct(record) = self.eval(base)? else {
                     unreachable!()
@@ -208,65 +214,89 @@ impl Runner<'_> {
             ExprKind::Binary(left, Kind::Or, right) => {
                 Value::Boolean(self.boolean(left)? || self.boolean(right)?)
             }
-            ExprKind::Binary(left, operator, right) => {
-                let left_value = self.eval(left)?;
-                let right_value = self.eval(right)?;
+            ExprKind::Binary(_, _, _) => unreachable!("arithmetic is dispatched by eval"),
+        };
+        Ok(value)
+    }
+    fn eval_array(&mut self, elements: &[Expr], location: Location) -> Result<Value, Error> {
+        self.tick(location)?;
+        self.spend(location, elements.len())?;
+        let values = elements
+            .iter()
+            .map(|element| self.eval(element))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cells = cells(values.iter(), location)?;
+        Ok(Value::Array(Rc::new(ArrayValue { values, cells })))
+    }
+    fn eval_record(
+        &mut self,
+        name: &str,
+        fields: &[(String, Expr)],
+        location: Location,
+    ) -> Result<Value, Error> {
+        self.tick(location)?;
+        self.spend(location, fields.len())?;
+        let mut values = BTreeMap::new();
+        for (field, value) in fields {
+            values.insert(field.clone(), self.eval(value)?);
+        }
+        let cells = cells(values.values(), location)?;
+        Ok(Value::Struct(Rc::new(StructValue {
+            name: name.into(),
+            fields: values,
+            cells,
+        })))
+    }
+    // Keep arithmetic temporaries out of every expression's native stack
+    // frame, so the documented recursion bound also works in debug builds.
+    fn eval_binary(
+        &mut self,
+        left: &Expr,
+        operator: &Kind,
+        right: &Expr,
+        location: Location,
+    ) -> Result<Value, Error> {
+        let left_value = self.eval(left)?;
+        let right_value = self.eval(right)?;
+        Ok(match operator {
+            Kind::EqualEqual | Kind::NotEqual => {
+                self.spend(location, left_value.cells().max(right_value.cells()) - 1)?;
+                let equal = left_value == right_value;
+                Value::Boolean(if *operator == Kind::EqualEqual {
+                    equal
+                } else {
+                    !equal
+                })
+            }
+            _ => {
+                let (left, left_kind) = left_value.quantity(location)?;
+                let (right, right_kind) = right_value.quantity(location)?;
                 match operator {
-                    Kind::EqualEqual | Kind::NotEqual => {
-                        self.spend(
-                            expr.location,
-                            left_value.cells().max(right_value.cells()) - 1,
-                        )?;
-                        let equal = left_value == right_value;
-                        Value::Boolean(if *operator == Kind::EqualEqual {
-                            equal
-                        } else {
-                            !equal
-                        })
+                    Kind::Plus => Value::Number(left + right, left_kind),
+                    Kind::Minus => Value::Number(left - right, left_kind),
+                    Kind::Star => Value::Number(
+                        left * right,
+                        left_kind.multiply(&right_kind).ok_or_else(|| {
+                            Error::new(location, "unsupported dimensional multiplication")
+                        })?,
+                    ),
+                    Kind::Slash if right == 0.0 => {
+                        return Err(Error::new(location, "division by zero"));
                     }
-                    _ => {
-                        let (left, left_kind) = left_value.quantity(expr.location)?;
-                        let (right, right_kind) = right_value.quantity(expr.location)?;
-                        match operator {
-                            Kind::Plus => Value::Number(left + right, left_kind),
-                            Kind::Minus => Value::Number(left - right, left_kind),
-                            Kind::Star => Value::Number(
-                                left * right,
-                                left_kind.multiply(&right_kind).ok_or_else(|| {
-                                    Error::new(
-                                        expr.location,
-                                        "unsupported dimensional multiplication",
-                                    )
-                                })?,
-                            ),
-                            Kind::Slash if right == 0.0 => {
-                                return Err(Error::new(expr.location, "division by zero"));
-                            }
-                            Kind::Slash => Value::Number(
-                                left / right,
-                                left_kind.divide(&right_kind).ok_or_else(|| {
-                                    Error::new(expr.location, "unsupported dimensional division")
-                                })?,
-                            ),
-                            Kind::Less => Value::Boolean(left < right),
-                            Kind::LessEqual => Value::Boolean(left <= right),
-                            Kind::Greater => Value::Boolean(left > right),
-                            Kind::GreaterEqual => Value::Boolean(left >= right),
-                            _ => unreachable!(),
-                        }
-                    }
+                    Kind::Slash => Value::Number(
+                        left / right,
+                        left_kind.divide(&right_kind).ok_or_else(|| {
+                            Error::new(location, "unsupported dimensional division")
+                        })?,
+                    ),
+                    Kind::Less => Value::Boolean(left < right),
+                    Kind::LessEqual => Value::Boolean(left <= right),
+                    Kind::Greater => Value::Boolean(left > right),
+                    Kind::GreaterEqual => Value::Boolean(left >= right),
+                    _ => unreachable!(),
                 }
             }
-        };
-        if let Value::Number(number, _) = &value {
-            if !number.is_finite() {
-                return Err(Error::new(
-                    expr.location,
-                    "arithmetic result must be finite",
-                ));
-            }
-        }
-        Ok(value)
+        })
     }
     fn number(&mut self, expr: &Expr) -> Result<f64, Error> {
         self.eval(expr)?.number(expr.location)
@@ -335,7 +365,10 @@ impl Runner<'_> {
                 .zip(values)
                 .collect();
             let caller_scopes = std::mem::replace(&mut self.scopes, vec![parameters]);
+            let caller_source = self.source;
+            self.source = function.source.as_deref();
             let result = self.run(&function.body);
+            self.source = caller_source;
             self.scopes = caller_scopes;
             match result? {
                 Flow::Next => Ok(None),
@@ -354,8 +387,10 @@ impl Runner<'_> {
             .map_or(Location { line: 1, column: 1 }, |statement| {
                 statement.location
             });
-        self.enter(location)?;
-        let result = self.run_inner(statements);
+        self.enter(location).map_err(|e| e.in_source(self.source))?;
+        let result = self
+            .run_inner(statements)
+            .map_err(|e| e.in_source(self.source));
         self.execution_depth -= 1;
         result
     }
@@ -363,60 +398,6 @@ impl Runner<'_> {
         for statement in statements {
             self.tick(statement.location)?;
             match &statement.kind {
-                StatementKind::Let(name, _, expr) => {
-                    let value = self.eval(expr)?;
-                    self.scopes.last_mut().unwrap().insert(name.clone(), value);
-                }
-                StatementKind::Assign(place, expr) => {
-                    let mut root = self
-                        .scopes
-                        .iter()
-                        .rev()
-                        .find_map(|scope| scope.get(&place.name))
-                        .cloned()
-                        .ok_or_else(|| {
-                            Error::new(
-                                statement.location,
-                                format!("undefined variable '{}'", place.name),
-                            )
-                        })?;
-                    let mut target = root.clone();
-                    let mut path = Vec::new();
-                    for access in &place.accesses {
-                        match access {
-                            Access::Field(name, location) => {
-                                self.tick(*location)?;
-                                let Value::Struct(record) = target else {
-                                    unreachable!()
-                                };
-                                target = record.fields[name].clone();
-                                path.push(ResolvedAccess::Field(name.clone(), *location));
-                            }
-                            Access::Index(index, location) => {
-                                self.tick(*location)?;
-                                let Value::Array(array) = target else {
-                                    unreachable!()
-                                };
-                                let offset = checked_index(
-                                    self.number(index)?,
-                                    array.values.len(),
-                                    index.location,
-                                )?;
-                                target = array.values[offset].clone();
-                                path.push(ResolvedAccess::Index(offset, *location));
-                            }
-                        }
-                    }
-                    let value = self.eval(expr)?;
-                    self.update(&mut root, &path, value)?;
-                    let scope = self
-                        .scopes
-                        .iter_mut()
-                        .rev()
-                        .find(|scope| scope.contains_key(&place.name))
-                        .unwrap();
-                    scope.insert(place.name.clone(), root);
-                }
                 StatementKind::Repeat(expr, body) => {
                     let count = self.number(expr)?;
                     if !(0.0..=1_000_000.0).contains(&count) || count.fract() != 0.0 {
@@ -458,30 +439,92 @@ impl Runner<'_> {
                         return Ok(flow);
                     }
                 }
-                StatementKind::Command(name, expr) if name == "print" => {
-                    let value = self.eval(expr)?;
-                    self.spend(expr.location, value.cells() - 1)?;
-                    self.result.output.push(value.display());
-                }
-                StatementKind::Command(name, expr) => {
-                    let value = self.number(expr)?;
-                    self.command(name, value, statement.location)?;
-                }
-                StatementKind::PrintText(text) => self.result.output.push(text.clone()),
-                StatementKind::Evaluate(expr) => {
-                    self.eval(expr)?;
-                }
-                StatementKind::Call(name, arguments) => {
-                    self.call(name, arguments, statement.location)?;
-                }
-                StatementKind::Return(expr) => {
-                    return Ok(Flow::Return(
-                        expr.as_ref().map(|expr| self.eval(expr)).transpose()?,
-                    ));
+                _ => {
+                    let flow = self.run_leaf(statement)?;
+                    if !matches!(flow, Flow::Next) {
+                        return Ok(flow);
+                    }
                 }
             }
         }
         Ok(Flow::Next)
+    }
+    // Simple statements keep their value temporaries out of nested control
+    // blocks' stack frames. The execution-depth guard can then fail cleanly.
+    fn run_leaf(&mut self, statement: &Statement) -> Result<Flow, Error> {
+        match &statement.kind {
+            StatementKind::Let(name, _, expr) => {
+                let value = self.eval(expr)?;
+                self.scopes.last_mut().unwrap().insert(name.clone(), value);
+            }
+            StatementKind::Assign(place, expr) => self.assign(place, expr, statement.location)?,
+            StatementKind::Command(name, expr) if name == "print" => {
+                let value = self.eval(expr)?;
+                self.spend(expr.location, value.cells() - 1)?;
+                self.result.output.push(value.display());
+            }
+            StatementKind::Command(name, expr) => {
+                let value = self.number(expr)?;
+                self.command(name, value, statement.location)?;
+            }
+            StatementKind::PrintText(text) => self.result.output.push(text.clone()),
+            StatementKind::Evaluate(expr) => {
+                self.eval(expr)?;
+            }
+            StatementKind::Call(name, arguments) => {
+                self.call(name, arguments, statement.location)?;
+            }
+            StatementKind::Return(expr) => {
+                return Ok(Flow::Return(
+                    expr.as_ref().map(|expr| self.eval(expr)).transpose()?,
+                ));
+            }
+            _ => unreachable!("control flow is handled by run_inner"),
+        }
+        Ok(Flow::Next)
+    }
+    fn assign(&mut self, place: &Place, expr: &Expr, location: Location) -> Result<(), Error> {
+        let mut root = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&place.name))
+            .cloned()
+            .ok_or_else(|| Error::new(location, format!("undefined variable '{}'", place.name)))?;
+        let mut target = root.clone();
+        let mut path = Vec::new();
+        for access in &place.accesses {
+            match access {
+                Access::Field(name, location) => {
+                    self.tick(*location)?;
+                    let Value::Struct(record) = target else {
+                        unreachable!()
+                    };
+                    target = record.fields[name].clone();
+                    path.push(ResolvedAccess::Field(name.clone(), *location));
+                }
+                Access::Index(index, location) => {
+                    self.tick(*location)?;
+                    let Value::Array(array) = target else {
+                        unreachable!()
+                    };
+                    let offset =
+                        checked_index(self.number(index)?, array.values.len(), index.location)?;
+                    target = array.values[offset].clone();
+                    path.push(ResolvedAccess::Index(offset, *location));
+                }
+            }
+        }
+        let value = self.eval(expr)?;
+        self.update(&mut root, &path, value)?;
+        let scope = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find(|scope| scope.contains_key(&place.name))
+            .unwrap();
+        scope.insert(place.name.clone(), root);
+        Ok(())
     }
     fn update(
         &mut self,
@@ -560,6 +603,7 @@ impl Runner<'_> {
                 _ => unreachable!(),
             },
             location: Some(location),
+            source: self.source.map(str::to_owned),
             step: self.result.steps,
         });
         Ok(())

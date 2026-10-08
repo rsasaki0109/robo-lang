@@ -7,7 +7,7 @@ fn history_captures_initial_state_and_successful_robot_commands() {
         100,
     ).unwrap();
     assert_eq!(result.frames.len(), 6);
-    let first = result.frames[0];
+    let first = &result.frames[0];
     assert_eq!(first.robot, Robot::default());
     assert_eq!(first.action, Action::Start);
     assert_eq!(first.location, None);
@@ -110,7 +110,7 @@ fn titles_and_output_cannot_close_the_data_script_or_inject_markup() {
 #[test]
 fn renderer_rejects_missing_or_invalid_public_frames() {
     let mut result = simulate(&parse("").unwrap(), 0).unwrap();
-    let frame = result.frames[0];
+    let frame = result.frames[0].clone();
     for invalid in [
         Robot {
             x: f64::NAN,

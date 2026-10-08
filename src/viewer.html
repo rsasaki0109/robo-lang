@@ -205,7 +205,7 @@
     for (const [id, value, unit] of [["x",f.x,"m"], ["y",f.y,"m"], ["heading",f.heading,"deg"], ["speed",f.speed,"m/s"], ["elapsed",f.elapsed,"s"], ["distance",f.distance,"m"]]) $(id).textContent = `${number(value)} ${unit}`;
     const unit = {move:"m", turn:"deg", speed:"m/s", wait:"s"}[f.action];
     $("action").textContent = f.action === "start" ? "開始" : `${f.action}(${number(f.value)}${unit})`;
-    $("source-location").textContent = f.line ? `${f.line}行 ${f.column}列 · 実行ステップ ${f.step} / ${data.steps}` : `初期状態 · 全 ${data.steps} ステップ`;
+    $("source-location").textContent = f.line ? `${f.source ? f.source + " · " : ""}${f.line}行 ${f.column}列 · 実行ステップ ${f.step} / ${data.steps}` : `初期状態 · 全 ${data.steps} ステップ`;
     $("previous").disabled = index === 0;
     $("next").disabled = index === last;
     $("play").disabled = last === 0;

@@ -38,6 +38,11 @@ jobs:
         run: |
           ./target/release/robo --html target/route.html examples/route.robo
           test -s target/route.html
+      - name: Check and run modular route
+        run: |
+          ./target/release/robo --check examples/modules/main.robo
+          ./target/release/robo --html target/modules.html examples/modules/main.robo
+          test -s target/modules.html
       - name: Upload sample viewer
         uses: actions/upload-artifact@v4
         with:
@@ -45,5 +50,6 @@ jobs:
           path: |
             target/viewer.html
             target/route.html
+            target/modules.html
           if-no-files-found: error
           retention-days: 14

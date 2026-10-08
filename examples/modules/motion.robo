@@ -1,0 +1,10 @@
+import "geometry.robo" as geometry;
+
+// Follow a waypoint on the X axis, then on the Y axis.
+fn visit(target: geometry::Point) {
+    turn(-heading());
+    move(target.x - position_x());
+    turn(90deg);
+    move(target.y - position_y());
+    turn(-heading());
+}

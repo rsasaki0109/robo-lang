@@ -1,4 +1,4 @@
-use robo_lang::{Obstacle, World, parse, render_html, simulate_in_world};
+use robo_lang::{Obstacle, World, parse, parse_file, render_html, simulate_in_world};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -99,19 +99,27 @@ fn run() -> Result<(), String> {
         io::stdin()
             .read_to_string(&mut source)
             .map_err(|error| format!("stdin: {error}"))?;
-    } else {
-        source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
     }
-    let program = parse(&source).map_err(|error| format!("{path}:{error}"))?;
+    let diagnostic = |error: robo_lang::Error| {
+        if error.source.is_some() {
+            error.to_string()
+        } else {
+            format!("{path}:{error}")
+        }
+    };
+    let program = if path == "-" {
+        parse(&source)
+    } else {
+        parse_file(&path)
+    }
+    .map_err(diagnostic)?;
     if check {
         println!("{path}: OK");
         return Ok(());
     }
-    let simulation = simulate_in_world(&program, max_steps, &world)
-        .map_err(|error| format!("{path}:{error}"))?;
+    let simulation = simulate_in_world(&program, max_steps, &world).map_err(diagnostic)?;
     if let Some(destination) = &html_path {
-        let html =
-            render_html(&simulation, &world, &path).map_err(|error| format!("{path}:{error}"))?;
+        let html = render_html(&simulation, &world, &path).map_err(diagnostic)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)

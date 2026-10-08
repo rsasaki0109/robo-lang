@@ -32,12 +32,14 @@
 mod builtins;
 mod checker;
 mod lexer;
+mod modules;
 mod parser;
 mod runtime;
 mod types;
 mod viewer;
 mod world;
 
+pub use modules::{ModuleSource, parse_file, parse_with_loader};
 pub use parser::{Program, parse};
 pub use runtime::{Action, Frame, Robot, Simulation, simulate, simulate_in_world};
 pub use viewer::render_html;
@@ -53,6 +55,8 @@ pub struct Location {
 pub struct Error {
     pub location: Location,
     pub message: String,
+    /// File or virtual source identifier, when parsing with a module loader.
+    pub source: Option<String>,
 }
 
 impl Error {
@@ -60,12 +64,25 @@ impl Error {
         Self {
             location,
             message: message.into(),
+            source: None,
         }
+    }
+}
+
+impl Error {
+    pub(crate) fn in_source(mut self, source: Option<&str>) -> Self {
+        if self.source.is_none() {
+            self.source = source.map(str::to_owned);
+        }
+        self
     }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(source) = &self.source {
+            write!(f, "{source}:")?;
+        }
         write!(
             f,
             "{}:{}: {}",

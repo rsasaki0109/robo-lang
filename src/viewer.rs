@@ -72,8 +72,14 @@ pub fn render_html(simulation: &Simulation, world: &World, title: &str) -> Resul
         }
         let location = frame.location.unwrap_or(Location { line: 0, column: 0 });
         let distance = world.distance_ahead(robot.x, robot.y, robot.heading);
+        data.push_str("{\"source\":");
+        if let Some(source) = &frame.source {
+            json_string(&mut data, source);
+        } else {
+            data.push_str("null");
+        }
         write!(data,
-            "{{\"x\":{},\"y\":{},\"heading\":{},\"speed\":{},\"elapsed\":{},\"action\":\"{}\",\"value\":{},\"line\":{},\"column\":{},\"step\":{},\"distance\":{}}}",
+            ",\"x\":{},\"y\":{},\"heading\":{},\"speed\":{},\"elapsed\":{},\"action\":\"{}\",\"value\":{},\"line\":{},\"column\":{},\"step\":{},\"distance\":{}}}",
             robot.x, robot.y, robot.heading, robot.speed, robot.elapsed, action, value,
             location.line, location.column, frame.step, distance,
         ).unwrap();

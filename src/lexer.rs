@@ -30,6 +30,7 @@ pub(crate) enum Kind {
     Semicolon,
     Comma,
     Colon,
+    DoubleColon,
     Arrow,
     Eof,
 }
@@ -109,7 +110,13 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Error> {
             '.' => Kind::Dot,
             ';' => Kind::Semicolon,
             ',' => Kind::Comma,
-            ':' => Kind::Colon,
+            ':' => {
+                if scanner.consume(':') {
+                    Kind::DoubleColon
+                } else {
+                    Kind::Colon
+                }
+            }
             '"' => Kind::Text(scanner.string(location)?),
             c if c.is_ascii_digit() => scanner.number(c, location)?,
             c if c.is_ascii_alphabetic() || c == '_' => {

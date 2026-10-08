@@ -160,6 +160,18 @@ def main():
         finite_geometry(negative)
         print("PASS: reverse movement and negative world coordinates")
 
+        modular = load("modules", Path("examples/modules/main.robo"))
+        assert modular.locator("#x").inner_text() == "0.000 m"
+        assert modular.locator("#y").inner_text() == "0.000 m"
+        assert "modules/motion.robo" in modular.locator("#source-location").inner_text()
+        seek(modular, 1)
+        assert "modules/main.robo" in modular.locator("#source-location").inner_text()
+        seek(modular, 2)
+        assert "modules/motion.robo" in modular.locator("#source-location").inner_text()
+        assert "5行" in modular.locator("#source-location").inner_text()
+        finite_geometry(modular)
+        print("PASS: modular route playback tracks entry and imported source files")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

@@ -17,7 +17,8 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
             &mut HashSet::new(),
             0,
             definition.location,
-        )?;
+        )
+        .map_err(|e| e.in_source(definition.source.as_deref()))?;
     }
     let mut checker = Checker {
         program,
@@ -29,22 +30,32 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
             return Err(Error::new(
                 function.location,
                 format!("function '{name}' conflicts with a struct"),
-            ));
+            )
+            .in_source(function.source.as_deref()));
         }
         for (_, kind) in &function.parameters {
-            checker.check_type(kind, function.location)?;
+            checker
+                .check_type(kind, function.location)
+                .map_err(|e| e.in_source(function.source.as_deref()))?;
         }
-        checker.check_type(&function.return_type, function.location)?;
+        checker
+            .check_type(&function.return_type, function.location)
+            .map_err(|e| e.in_source(function.source.as_deref()))?;
     }
-    checker.validate(&program.statements, None, 0)?;
+    checker
+        .validate(&program.statements, None, 0)
+        .map_err(|e| e.in_source(program.source.as_deref()))?;
     for (name, function) in &program.functions {
         checker.scopes = vec![function.parameters.iter().cloned().collect()];
-        let returns = checker.validate(&function.body, Some(&function.return_type), 0)?;
+        let returns = checker
+            .validate(&function.body, Some(&function.return_type), 0)
+            .map_err(|e| e.in_source(function.source.as_deref()))?;
         if function.return_type != Type::Void && !returns {
             return Err(Error::new(
                 function.location,
                 format!("function '{name}' must return a value on every path"),
-            ));
+            )
+            .in_source(function.source.as_deref()));
         }
     }
     Ok(())
@@ -98,7 +109,8 @@ fn definition_depth(
                         visiting,
                         level + 1,
                         definition.location,
-                    )?,
+                    )
+                    .map_err(|e| e.in_source(definition.source.as_deref()))?,
                 );
             }
             visiting.remove(name);

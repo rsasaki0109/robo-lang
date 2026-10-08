@@ -12,12 +12,11 @@ fn stdin_run(args: &[&str], source: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(source.as_bytes())
-        .unwrap();
+    let write = child.stdin.take().unwrap().write_all(source.as_bytes());
+    // Invalid CLI options can terminate the process before it reads stdin.
+    if let Err(error) = write {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -293,6 +292,140 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn modular_route_runs_from_another_directory_and_exports_source_files() {
+    let scratch = Scratch::new();
+    let path = format!("{}/examples/modules/main.robo", env!("CARGO_MANIFEST_DIR"));
+    let destination = scratch.file("modules.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .current_dir(&scratch.0)
+        .args(["--html", &destination, &path])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Modular route complete!"));
+    assert!(text.contains("final: x=0.000 y=0.000 heading=0.000 time=8.000"));
+    let html = std::fs::read_to_string(destination).unwrap();
+    assert!(html.contains("modules/motion.robo"));
+    assert!(html.contains("modules/main.robo"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+}
+
+#[test]
+fn relative_imports_use_each_importers_directory_and_canonical_type_identity() {
+    let scratch = Scratch::new();
+    std::fs::create_dir(scratch.0.join("lib")).unwrap();
+    std::fs::write(scratch.file("types.robo"), "struct Point { x: distance }").unwrap();
+    std::fs::write(
+        scratch.file("lib/helper.robo"),
+        "import \"../types.robo\" as geo; fn make() -> geo::Point { return geo::Point(x: 2m); }",
+    )
+    .unwrap();
+    let main = scratch.file("main.robo");
+    std::fs::write(
+        &main,
+        "import \"lib/helper.robo\" as helper; import \"./types.robo\" as geo;
+         let p: geo::Point = helper::make(); move(p.x);",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &main])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let program = robo_lang::parse_file(&main).unwrap();
+    assert_eq!(robo_lang::simulate(&program, 100).unwrap().robot.x, 2.0);
+}
+
+#[test]
+fn check_mode_and_runtime_report_imported_files_and_produce_no_success_output() {
+    let scratch = Scratch::new();
+    let main = scratch.file("main.robo");
+    let helper = scratch.file("helper.robo");
+    std::fs::write(
+        &main,
+        "import \"helper.robo\" as helper; helper::run(); move(1m);",
+    )
+    .unwrap();
+    for (source, flags, expected) in [
+        (
+            "fn run() {\n move(1s);\n}",
+            vec!["--check"],
+            "expected number or distance, got duration",
+        ),
+        (
+            "fn run() {\n speed(0m/s);\n}",
+            vec![],
+            "speed must be positive",
+        ),
+        (
+            "fn run() {\n while true {}\n}",
+            vec!["--max-steps", "20"],
+            "execution step limit exceeded",
+        ),
+    ] {
+        std::fs::write(&helper, source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+            .args(flags)
+            .arg(&main)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(&format!("{helper}:2:")), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
+fn missing_and_self_imports_fail_at_the_import_line() {
+    let scratch = Scratch::new();
+    let main = scratch.file("main.robo");
+    for (path, message) in [
+        ("missing.robo", "cannot import"),
+        ("./main.robo", "cyclic import"),
+    ] {
+        std::fs::write(&main, format!("// entry\nimport \"{path}\" as helper;")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+            .args(["--check", &main])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(&format!("{main}:2:1:")), "{stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_import_aliases_share_nominal_types() {
+    let scratch = Scratch::new();
+    let types = scratch.file("types.robo");
+    std::fs::write(&types, "struct Point { x: distance }").unwrap();
+    std::os::unix::fs::symlink(&types, scratch.file("alias.robo")).unwrap();
+    let main = scratch.file("main.robo");
+    std::fs::write(
+        &main,
+        "import \"types.robo\" as a; import \"alias.robo\" as b;
+        let p: a::Point = b::Point(x: 1m); move(p.x);",
+    )
+    .unwrap();
+    assert_eq!(
+        robo_lang::simulate(&robo_lang::parse_file(main).unwrap(), 100)
+            .unwrap()
+            .robot
+            .x,
+        1.0
+    );
 }
 
 #[test]
