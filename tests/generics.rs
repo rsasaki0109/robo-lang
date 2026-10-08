@@ -156,21 +156,18 @@ fn unused_generic_bodies_cannot_assume_properties_of_t() {
 }
 
 #[test]
-fn missing_type_arguments_are_rejected_even_with_context_or_values() {
-    rejects(
-        &format!("{ID} print(identity(1));"),
-        "expected 1 type arguments, got 0",
-    );
-    rejects(
-        &format!("{OPTION} let value: Option<number> = Option::Some(1);"),
-        "expected 1 type arguments, got 0",
+fn omitted_call_arguments_are_inferred_while_type_annotations_require_arguments() {
+    assert_eq!(
+        run(&format!(
+            "{ID} {OPTION} struct Box<T> {{ value: T }}
+        print(identity(1)); let value: Option<number> = Option::Some(1);
+        let b = Box(value: 2); print(value); print(b);"
+        ))
+        .output,
+        ["1", "Option<number>::Some(1)", "Box<number>(value: 2)"]
     );
     rejects(
         &format!("{OPTION} let value: Option = Option::<number>::None;"),
-        "expected 1 type arguments, got 0",
-    );
-    rejects(
-        "struct Box<T> { value: T } let b = Box(value: 1);",
         "expected 1 type arguments, got 0",
     );
 }

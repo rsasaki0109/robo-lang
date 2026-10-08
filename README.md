@@ -339,31 +339,36 @@ fn identity<T>(value: T) -> T {
 }
 
 fn last<T>(values: [T]) -> Option<T> {
-    let result: Option<T> = Option::<T>::None;
+    let result: Option<T> = Option::None;
     for value in values {
-        result = Option::<T>::Some(value);
+        result = Option::Some(value);
     }
     return result;
 }
 
-print(identity::<number>(42));
-print(identity::<string>("R-01 🤖"));
-print(Box::<distance>(value: 50cm));
-let reading: Option<distance> = last::<distance>([25cm, 50cm]);
+print(identity(42));
+print(identity("R-01 🤖"));
+print(Box(value: 50cm));
+let reading: Option<distance> = last([25cm, 50cm]);
 match reading {
     Option::Some(value) => { move(value); },
     Option::None => { print("no reading"); },
 }
-print(last::<string>([])); // Option<string>::None
+let missing: Option<string> = last([]);
+print(missing); // Option<string>::None
 ```
 
-- 定義は `<T>`、複数なら `<T, U>`、型注釈は `Option<distance>` の形式です。値を作るときや関数を呼ぶときは `::<...>` で型引数を明示します。引数や戻り値の文脈からの型引数の推論、省略、既定値は未対応です。`Option::Some::<distance>(50cm)` の書き方も使えます。
+- 定義は `<T>`、複数なら `<T, U>`、型注釈は `Option<distance>` の形式です。関数の引数、構造体のフィールド、enumのデータから型引数を推論します。`identity(42)` は `identity::<number>(42)`、`Option::Some(50cm)` は `Option::<distance>::Some(50cm)` と同じ型・動作になります。
+- 変数の型注釈、代入先、関数の引数・戻り値など、受け取る型が分かっている場合はそこからも推論します。`let reading: Option<distance> = Option::None;` や `let values: [number] = identity([]);` が使えます。入れ子の呼び出し・フィールドの生成・配列要素にも型を渡します。
+- 同じ呼び出しの後ろの引数や別のフィールドから、空の配列・データのないバリアントの型を補えます。例えば `append([], "ready")` は `fn append<T>(values: [T], value: T) -> [T]` の `T` を `string` と推論します。`[Option::None, Option::Some(1)]` も同じ要素型を推論します。等価比較は相手の型、論理演算は真偽値型を文脈として使います。値の実行順は記述した順のままです。
+- 型をひとつに決められない `print(Option::None);` や `identity([]);` はエラーです。受け取る値に型注釈を付けるか、`Option::<distance>::None` や `identity::<[number]>([])` のように型引数を明示してください。明示した型引数は優先し、省略した場合だけ推論します。複数の型引数の一部だけの指定、`_` による穴、既定値は未対応です。`Option::Some::<distance>(50cm)` の書き方も使えます。
+- 推論は式とその受け取り先の範囲で行います。後続の文、matchの分岐、フィールド参照・添字・算術式の結果からは型を逆算しません。必要な場合は途中の値に型注釈を付けるか型引数を明示します。例えば `let value = Option::None;` の型を、後の `value = Option::Some(1);` から決めることはできません。
 - `match` のパターンは `Option::Some(value)` のままです。対象の `Option<distance>` からデータの型を決め、すべての分岐の型と網羅性を検査します。
 - 数値・真偽値・文字列・物理量・構造体・enum・配列を型引数として渡せます。`Option<Option<number>>` や `[Box<string>]` も使えます。`Result<T, E>` のように複数の型パラメータを持つenumも定義できます。
 - 型引数は型の同一性に含まれます。`Option<number>` と `Option<string>` は異なる型で、代入・比較・配列要素・関数の引数でも取り違えるとエラーになります。フィールドやデータを持たない型にもこの規則を適用します。表示には `Box<distance>(value: 0.5m)` のように具体的な型を含めます。
 - 関数の本体は未使用でも定義時に検査します。`T` の値はコピー・代入・戻り値・表示・同じ型との等価比較に使え、`[T]` は通常の配列操作に使えます。`T` だけでは数値・文字列・真偽値などの性質は保証されないため、`value + value`、`move(value)`、`str(value)` などには使えません。トレイトや型パラメータの制約は未対応です。
-- 型パラメータは定義の中だけで有効です。関数の呼び出し元の型引数を、呼び出した関数へ明示して引き継げます。モジュールでは `library::identity::<string>("ready")`、`library::Option::<distance>::None`、`library::Box<number>` のように使います。同じファイルへのimportの別名でも型の同一性は保たれます。
-- 型パラメータ・型引数は各16個までです。型引数も含めて型の深さは32層、展開するひとつの型の構成要素は4,096個、具体的なジェネリック構造体・enumの異なる組み合わせは型検査・実行それぞれで512種類までです。関数は型ごとに本体を複製せず実行します。型引数を変える再帰呼び出しも実行時にこの上限を検査します。定義間の再帰的な型参照は、型引数を経由するものも含め未対応です。
+- 型パラメータは定義の中だけで有効です。関数の呼び出し元の型引数も、呼び出した関数へ推論または明示で引き継げます。モジュールでは `library::identity("ready")`、型注釈付きの `library::Option::None`、`library::Box<number>` のように使います。同じファイルへのimportの別名でも型の同一性は保たれます。
+- 型パラメータ・型引数は各16個までです。型引数も含めて型の深さは32層、展開するひとつの型の構成要素は4,096個、具体的なジェネリック構造体・enumの異なる組み合わせは型検査・実行それぞれで512種類までです。関数は型ごとに本体を複製せず実行します。型引数を変える再帰呼び出しも実行時にこの上限を検査します。型検査では、文脈を補って再検査する分も含め、プログラム全体で1,000,000回まで式を検査します。定義間の再帰的な型参照は、型引数を経由するものも含め未対応です。
 
 数値・文字列・距離に同じ関数を使い、空の配列を `Option::None` として扱う例は `examples/generics.robo` にあります。
 
@@ -593,7 +598,7 @@ wait(travel_time(distance, pace));
 
 最終状態と操作ログは小数点以下3桁で表示します。内部計算は丸めずに行います。`steps` は実行した文、`repeat` の各反復、`while` の各条件評価、関数・センサーの各呼び出しの合計です。`while` の終了時の偽の条件評価も数えます。呼び出し文は文と呼び出しで2ステップを消費し、式の中の呼び出しも実行予算を消費します。関数・構造体・enumの定義そのものはステップを消費しません。配列・構造体・enumの生成には生成1回と各要素・フィールド・データ、データの表示・等価比較には値を構成するセル数に応じたステップを追加で数えます。フィールド・要素の代入では各アクセスと、更新する経路の各コンテナの要素数を数えます。空の繰り返しも実行予算を消費します。
 
-ジェネリック関数の呼び出しや構造体・enumの生成では、明示した型引数を具体化し、型の各構成要素も1ステップとして数えます。例えば `identity::<[[number]]>([])` の型引数は配列2層と数値型の3ステップです。型引数がない既存の呼び出しには追加しません。
+ジェネリック関数の呼び出しや構造体・enumの生成では、明示・推論した型引数を具体化し、型の各構成要素も1ステップとして数えます。例えば `identity::<[[number]]>([])` の型引数は配列2層と数値型の3ステップです。明示と推論の同じ型引数は同じ実行コストです。ジェネリックではない呼び出しには追加しません。
 
 matchには文の1ステップに加え、選ばれた分岐までに検査した各パターンを1ステップ、データを取り出す各位置を1ステップとして数えます。`_` で捨てるデータも数えます。
 
@@ -636,6 +641,7 @@ Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確�
 - `src/runtime.rs`: 式と文の評価、実行予算、ロボット状態の更新
 - `src/types.rs`: 型・型引数の置換と対応する物理量の計算規則
 - `src/generics.rs`: 型パラメータの対応付け、型の展開・深さ・具体化数の検査
+- `src/inference.rs`: 型引数の制約の解決と、推論した型引数のASTへの反映
 - `src/text.rs`: UTF-8文字列のサイズ制限とUnicodeスカラー値の長さ
 - `src/builtins.rs`: 組み込みセンサーの型
 - `src/world.rs`: 障害物、前方距離の計測、移動経路の衝突判定

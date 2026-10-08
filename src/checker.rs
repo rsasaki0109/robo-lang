@@ -2,13 +2,14 @@ use crate::{
     Error, Location,
     builtins::{is_builtin, sensor_type},
     generics::{self, TypeValidator},
+    inference::{self, Inference, Resolutions},
     lexer::Kind,
     parser::{Access, Expr, ExprKind, MatchArm, Program, Statement, StatementKind},
     types::Type,
 };
 use std::collections::{HashMap, HashSet};
 
-pub(crate) fn check(program: &Program) -> Result<(), Error> {
+pub(crate) fn check(program: &mut Program) -> Result<(), Error> {
     for (name, enumeration) in &program.enumerations {
         if program.structures.contains_key(name) {
             return Err(Error::new(
@@ -24,6 +25,9 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
         validator: TypeValidator::new(program),
         type_parameters: Vec::new(),
         scopes: vec![HashMap::new()],
+        source: program.source.as_deref(),
+        resolutions: Resolutions::default(),
+        expression_checks: 0,
     };
     for (name, definition) in &program.structures {
         checker.type_parameters = definition.type_parameters.clone();
@@ -80,6 +84,7 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
         .map_err(|e| e.in_source(program.source.as_deref()))?;
     for (name, function) in &program.functions {
         checker.type_parameters = function.type_parameters.clone();
+        checker.source = function.source.as_deref();
         checker.scopes = vec![function.parameters.iter().cloned().collect()];
         let returns = checker
             .validate(&function.body, Some(&function.return_type), 0)
@@ -92,6 +97,9 @@ pub(crate) fn check(program: &Program) -> Result<(), Error> {
             .in_source(function.source.as_deref()));
         }
     }
+    let resolutions = std::mem::take(&mut checker.resolutions);
+    drop(checker);
+    resolutions.apply(program);
     Ok(())
 }
 
@@ -100,6 +108,9 @@ struct Checker<'a> {
     validator: TypeValidator<'a>,
     type_parameters: Vec<String>,
     scopes: Vec<HashMap<String, Type>>,
+    source: Option<&'a str>,
+    resolutions: Resolutions,
+    expression_checks: usize,
 }
 
 impl Checker<'_> {
@@ -250,7 +261,7 @@ impl Checker<'_> {
                     }
                 }
                 StatementKind::Call(name, types, arguments) => {
-                    self.call(name, types, arguments, statement.location)?;
+                    self.call(name, types, arguments, None, statement.location)?;
                 }
                 StatementKind::Evaluate(expr) => {
                     self.expr(expr, None)?;
@@ -372,6 +383,35 @@ impl Checker<'_> {
     }
 
     fn expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<Type, Error> {
+        self.expression_checks += 1;
+        if self.expression_checks > 1_000_000 {
+            return Err(Error::new(
+                expr.location,
+                "type inference work exceeds 1000000 expression checks",
+            ));
+        }
+        // Generic calls recursively check their arguments. Keep constructor,
+        // array, and operator temporaries out of that recursive stack frame.
+        let kind = if let ExprKind::Call(name, types, arguments) = &expr.kind {
+            let kind = self.call(name, types, arguments, expected, expr.location)?;
+            if kind == Type::Void {
+                return Err(Error::new(
+                    expr.location,
+                    format!("function '{name}' does not return a value"),
+                ));
+            }
+            kind
+        } else {
+            self.expr_inner(expr, expected)?
+        };
+        self.check_type(&kind, expr.location)?;
+        if let Some(expected) = expected {
+            require(&kind, expected, expr.location)?;
+        }
+        Ok(kind)
+    }
+
+    fn expr_inner(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<Type, Error> {
         let kind = match &expr.kind {
             ExprKind::Number(_) => Type::Number,
             ExprKind::Quantity(_, kind) => kind.clone(),
@@ -379,34 +419,46 @@ impl Checker<'_> {
             ExprKind::Text(_) => Type::String,
             ExprKind::Variable(name) => self.variable(name, expr.location)?,
             ExprKind::Variant(path, types) => {
-                let (kind, payload) = enum_variant(self.program, path, types, expr.location)?;
+                let program = self.program;
+                let (enum_name, variant) = path
+                    .rsplit_once("::")
+                    .ok_or_else(|| Error::new(expr.location, "expected Enum::Variant pattern"))?;
+                let definition = program.enumerations.get(enum_name).ok_or_else(|| {
+                    Error::new(expr.location, format!("unknown enum '{enum_name}'"))
+                })?;
+                let payload = definition.variants.get(variant).ok_or_else(|| {
+                    Error::new(
+                        expr.location,
+                        format!("unknown variant '{variant}' in {enum_name}"),
+                    )
+                })?;
                 if !payload.is_empty() {
                     return Err(Error::new(
                         expr.location,
                         format!("variant '{path}' expects {} arguments", payload.len()),
                     ));
                 }
+                let result = template(enum_name, &definition.type_parameters);
+                let types = self.infer(
+                    &definition.type_parameters,
+                    types,
+                    &result,
+                    &[],
+                    expected,
+                    expr.location,
+                )?;
+                let (kind, _) = enum_variant(program, path, &types, expr.location)?;
                 kind
             }
-            ExprKind::Call(name, types, arguments) => {
-                let kind = self.call(name, types, arguments, expr.location)?;
-                if kind == Type::Void {
-                    return Err(Error::new(
-                        expr.location,
-                        format!("function '{name}' does not return a value"),
-                    ));
-                }
-                kind
-            }
+            ExprKind::Call(_, _, _) => unreachable!("calls are dispatched by expr"),
             ExprKind::Construct(name, types, fields) => {
                 let program = self.program;
                 let definition = program
                     .structures
                     .get(name)
                     .ok_or_else(|| Error::new(expr.location, format!("unknown struct '{name}'")))?;
-                let kind = generics::nominal(name, types);
-                self.check_type(&kind, expr.location)?;
                 let mut seen = HashSet::new();
+                let mut inputs = Vec::new();
                 for (field, value) in fields {
                     if !seen.insert(field) {
                         return Err(Error::new(
@@ -414,8 +466,14 @@ impl Checker<'_> {
                             format!("duplicate field '{field}'"),
                         ));
                     }
-                    let expected = self.field(&kind, field, value.location)?;
-                    self.expr(value, Some(&expected))?;
+                    let (_, formal) = definition
+                        .fields
+                        .iter()
+                        .find(|(name, _)| name == field)
+                        .ok_or_else(|| {
+                            Error::new(value.location, format!("unknown field '{field}' in {name}"))
+                        })?;
+                    inputs.push((formal, value));
                 }
                 for (field, _) in &definition.fields {
                     if !seen.contains(field) {
@@ -423,6 +481,24 @@ impl Checker<'_> {
                             expr.location,
                             format!("missing field '{field}' in {name}"),
                         ));
+                    }
+                }
+                let inferred = types.is_empty() && !definition.type_parameters.is_empty();
+                let result = template(name, &definition.type_parameters);
+                let types = self.infer(
+                    &definition.type_parameters,
+                    types,
+                    &result,
+                    &inputs,
+                    expected,
+                    expr.location,
+                )?;
+                let kind = generics::nominal(name, &types);
+                self.check_type(&kind, expr.location)?;
+                if !inferred {
+                    for (field, value) in fields {
+                        let expected = self.field(&kind, field, value.location)?;
+                        self.expr(value, Some(&expected))?;
                     }
                 }
                 kind
@@ -437,10 +513,26 @@ impl Checker<'_> {
                         self.expr(element, Some(kind))?;
                     }
                     kind.clone()
-                } else if let Some(first) = elements.first() {
-                    let kind = self.expr(first, None)?;
-                    for element in &elements[1..] {
-                        self.expr(element, Some(&kind))?;
+                } else if !elements.is_empty() {
+                    let mut inferred = None;
+                    let mut deferred = None;
+                    for (index, element) in elements.iter().enumerate() {
+                        match self.expr(element, None) {
+                            Ok(kind) => {
+                                inferred = Some((index, kind));
+                                break;
+                            }
+                            Err(error) if inference::needs_context(&error) => {
+                                deferred.get_or_insert(error);
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    let (first, kind) = inferred.ok_or_else(|| deferred.unwrap())?;
+                    for (index, element) in elements.iter().enumerate() {
+                        if index != first {
+                            self.expr(element, Some(&kind))?;
+                        }
                     }
                     kind
                 } else {
@@ -478,13 +570,24 @@ impl Checker<'_> {
                 self.expr(inner, Some(&Type::Boolean))?;
                 Type::Boolean
             }
-            ExprKind::Binary(left, operator, right) => {
-                let left_type = self.expr(left, None)?;
-                match operator {
-                    Kind::EqualEqual | Kind::NotEqual => {
-                        self.expr(right, Some(&left_type))?;
-                        Type::Boolean
+            ExprKind::Binary(left, Kind::EqualEqual | Kind::NotEqual, right) => {
+                match self.expr(left, None) {
+                    Ok(kind) => {
+                        self.expr(right, Some(&kind))?;
                     }
+                    Err(error) if inference::needs_context(&error) => {
+                        let kind = self.expr(right, None)?;
+                        self.expr(left, Some(&kind))?;
+                    }
+                    Err(error) => return Err(error),
+                }
+                Type::Boolean
+            }
+            ExprKind::Binary(left, operator, right) => {
+                let expected_left =
+                    matches!(operator, Kind::And | Kind::Or).then_some(Type::Boolean);
+                let left_type = self.expr(left, expected_left.as_ref())?;
+                match operator {
                     Kind::And | Kind::Or => {
                         require(&left_type, &Type::Boolean, left.location)?;
                         self.expr(right, Some(&Type::Boolean))?;
@@ -540,18 +643,73 @@ impl Checker<'_> {
                 }
             }
         };
-        self.check_type(&kind, expr.location)?;
-        if let Some(expected) = expected {
-            require(&kind, expected, expr.location)?;
-        }
         Ok(kind)
     }
 
+    fn infer(
+        &mut self,
+        parameters: &[String],
+        supplied: &[Type],
+        result: &Type,
+        inputs: &[(&Type, &Expr)],
+        expected: Option<&Type>,
+        location: Location,
+    ) -> Result<Vec<Type>, Error> {
+        if parameters.is_empty() || !supplied.is_empty() {
+            generics::bindings(parameters, supplied, location)?;
+            return Ok(supplied.to_vec());
+        }
+        let mut inference = Inference::new(parameters);
+        if let Some(expected) = expected {
+            inference.constrain(result, expected, location)?;
+        }
+        // Retry an ambiguous input only when it gains a new expected type.
+        // Rechecking an unchanged failed subtree can otherwise grow the work
+        // exponentially for short chains of ambiguous nested calls.
+        let mut pending = (0..inputs.len())
+            .map(|index| (index, None))
+            .collect::<Vec<_>>();
+        while !pending.is_empty() {
+            let mut attempted = false;
+            let mut deferred = Vec::new();
+            for (index, previous) in pending {
+                let (formal, expr) = inputs[index];
+                let expected = inference.expected(formal, expr.location)?;
+                if let Some((old_expected, error)) = previous {
+                    if old_expected == expected {
+                        deferred.push((index, Some((old_expected, error))));
+                        continue;
+                    }
+                }
+                attempted = true;
+                match self.expr(expr, expected.as_ref()) {
+                    Ok(actual) => inference.constrain(formal, &actual, expr.location)?,
+                    Err(error) if inference::needs_context(&error) => {
+                        deferred.push((index, Some((expected, error))))
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if !attempted {
+                inference.finish(location)?;
+                return Err(deferred.remove(0).1.unwrap().1);
+            }
+            pending = deferred;
+        }
+        let types = inference.finish(location)?;
+        for kind in &types {
+            self.check_type(kind, location)?;
+        }
+        self.resolutions
+            .insert(self.source, location, types.clone());
+        Ok(types)
+    }
     fn call(
         &mut self,
         name: &str,
         types: &[Type],
         arguments: &[Expr],
+        expected: Option<&Type>,
         location: Location,
     ) -> Result<Type, Error> {
         if !types.is_empty() && is_builtin(name) {
@@ -563,6 +721,20 @@ impl Checker<'_> {
         for kind in types {
             self.check_type(kind, location)?;
         }
+        if is_builtin(name) {
+            return self.builtin_call(name, arguments, location);
+        }
+        self.user_call(name, types, arguments, expected, location)
+    }
+
+    // Separate dispatch frames keep the full supported expression depth usable
+    // in debug builds while inferred function calls check nested arguments.
+    fn builtin_call(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        location: Location,
+    ) -> Result<Type, Error> {
         if let Some(kind) = sensor_type(name) {
             if !arguments.is_empty() {
                 return Err(Error::new(
@@ -636,11 +808,28 @@ impl Checker<'_> {
                 Ok(*inner)
             };
         }
+        unreachable!("only built-ins are dispatched here")
+    }
+
+    fn user_call(
+        &mut self,
+        name: &str,
+        types: &[Type],
+        arguments: &[Expr],
+        expected: Option<&Type>,
+        location: Location,
+    ) -> Result<Type, Error> {
         let program = self.program;
         if let Some((enum_name, _)) = name.rsplit_once("::") {
             if program.enumerations.contains_key(enum_name) {
-                let (kind, payload) = enum_variant(program, name, types, location)?;
-                self.check_type(&kind, location)?;
+                let definition = &program.enumerations[enum_name];
+                let variant = name.rsplit_once("::").unwrap().1;
+                let payload = definition.variants.get(variant).ok_or_else(|| {
+                    Error::new(
+                        location,
+                        format!("unknown variant '{variant}' in {enum_name}"),
+                    )
+                })?;
                 if arguments.len() != payload.len() {
                     return Err(Error::new(
                         location,
@@ -651,8 +840,23 @@ impl Checker<'_> {
                         ),
                     ));
                 }
-                for (argument, expected) in arguments.iter().zip(payload) {
-                    self.expr(argument, Some(&expected))?;
+                let inferred = types.is_empty() && !definition.type_parameters.is_empty();
+                let result = template(enum_name, &definition.type_parameters);
+                let inputs = payload.iter().zip(arguments).collect::<Vec<_>>();
+                let types = self.infer(
+                    &definition.type_parameters,
+                    types,
+                    &result,
+                    &inputs,
+                    expected,
+                    location,
+                )?;
+                let (kind, payload) = enum_variant(program, name, &types, location)?;
+                self.check_type(&kind, location)?;
+                if !inferred {
+                    for (argument, expected) in arguments.iter().zip(payload) {
+                        self.expr(argument, Some(&expected))?;
+                    }
                 }
                 return Ok(kind);
             }
@@ -670,10 +874,31 @@ impl Checker<'_> {
                     format!("struct '{name}' requires named fields"),
                 ));
             }
-            let kind = generics::nominal(name, types);
+            let result = template(name, &definition.type_parameters);
+            let types = self.infer(
+                &definition.type_parameters,
+                types,
+                &result,
+                &[],
+                expected,
+                location,
+            )?;
+            let kind = generics::nominal(name, &types);
             self.check_type(&kind, location)?;
             return Ok(kind);
         }
+        self.function_call(name, types, arguments, expected, location)
+    }
+
+    fn function_call(
+        &mut self,
+        name: &str,
+        types: &[Type],
+        arguments: &[Expr],
+        expected: Option<&Type>,
+        location: Location,
+    ) -> Result<Type, Error> {
+        let program = self.program;
         let function = program
             .functions
             .get(name)
@@ -688,15 +913,41 @@ impl Checker<'_> {
                 ),
             ));
         }
-        let mapping = generics::bindings(&function.type_parameters, types, location)?;
-        for (argument, (_, expected)) in arguments.iter().zip(&function.parameters) {
-            let expected = expected.substitute(&mapping, location)?;
-            self.expr(argument, Some(&expected))?;
+        let inferred = types.is_empty() && !function.type_parameters.is_empty();
+        let inputs = function
+            .parameters
+            .iter()
+            .map(|(_, kind)| kind)
+            .zip(arguments)
+            .collect::<Vec<_>>();
+        let types = self.infer(
+            &function.type_parameters,
+            types,
+            &function.return_type,
+            &inputs,
+            expected,
+            location,
+        )?;
+        let mapping = generics::bindings(&function.type_parameters, &types, location)?;
+        if !inferred {
+            for (argument, (_, expected)) in arguments.iter().zip(&function.parameters) {
+                let expected = expected.substitute(&mapping, location)?;
+                self.expr(argument, Some(&expected))?;
+            }
         }
         let kind = function.return_type.substitute(&mapping, location)?;
         self.check_type(&kind, location)?;
         Ok(kind)
     }
+}
+
+fn template(name: &str, parameters: &[String]) -> Type {
+    let arguments = parameters
+        .iter()
+        .cloned()
+        .map(Type::Parameter)
+        .collect::<Vec<_>>();
+    generics::nominal(name, &arguments)
 }
 
 fn enum_variant(

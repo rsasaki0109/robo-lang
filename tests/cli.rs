@@ -842,7 +842,7 @@ fn check_mode_leaves_array_bounds_to_execution() {
 fn check_mode_validates_generic_definitions_calls_and_concrete_type_arguments() {
     for source in [
         "fn bad<T>(value: T) -> T { return value + value; }",
-        "fn identity<T>(value: T) -> T { return value; } identity(1);",
+        "fn empty<T>() -> [T] { return []; } empty();",
         "enum Option<T> { Some(T), None } let value: Option<number> = Option::<string>::None;",
         "struct Box<T> { value: T } let box = Box::<number>(value: false);",
     ] {
@@ -889,4 +889,45 @@ fn generic_example_checks_runs_and_exports_concrete_type_names() {
     let html = std::fs::read_to_string(destination).unwrap();
     assert!(html.contains("Option\\u003cstring\\u003e::Some"));
     assert!(html.contains("no tasks"));
+}
+
+#[test]
+fn check_mode_and_execution_infer_types_from_values_and_receiving_context() {
+    let source = "enum Option<T> { Some(T), None }
+        fn identity<T>(value: T) -> T { return value; }
+        fn or_else<T>(value: Option<T>, fallback: T) -> T {
+            match value { Option::Some(item) => { return item; }, Option::None => { return fallback; } }
+        }
+        let reading: Option<distance> = identity(Option::None);
+        print(identity(\"🤖\")); move(or_else(reading, 50cm));";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let output = stdin_run(&[], source);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("🤖"));
+    assert!(text.contains("final: x=0.500 y=0.000 heading=0.000 time=0.500"));
+}
+
+#[test]
+fn ambiguous_inference_and_conflicting_types_fail_without_success_output_or_html() {
+    for source in [
+        "enum Option<T> { Some(T), None } print(Option::None);",
+        "fn same<T>(a: T, b: T) {} same(1m, 1s);",
+    ] {
+        let check = stdin_run(&["--check"], source);
+        assert!(!check.status.success());
+        assert!(check.stdout.is_empty());
+        let scratch = Scratch::new();
+        let destination = scratch.file("inference.html");
+        let output = stdin_run(&["--html", &destination], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!std::path::Path::new(&destination).exists());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("-:1:"));
+        assert!(
+            error.contains("cannot infer type argument")
+                || error.contains("expected distance, got duration")
+        );
+    }
 }

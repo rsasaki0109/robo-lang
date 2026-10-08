@@ -85,9 +85,23 @@
 //! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.5);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! Infer generic arguments from values and the receiving type:
+//! ```
+//! let program = robo_lang::parse(
+//!     "enum Option<T> { Some(T), None }
+//!      fn identity<T>(value: T) -> T { return value; }
+//!      print(identity(42));
+//!      let reading: Option<distance> = identity(Option::None);
+//!      print(reading);"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.output,
+//!            ["42", "Option<distance>::None"]);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
 mod generics;
+mod inference;
 mod lexer;
 mod modules;
 mod parser;

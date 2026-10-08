@@ -136,14 +136,14 @@ pub(crate) enum ExprKind {
 
 /// Parse syntax and validate bindings and types, including unexecuted branches.
 pub fn parse(source: &str) -> Result<Program, Error> {
-    let parsed = parse_module(source)?;
+    let mut parsed = parse_module(source)?;
     if let Some(import) = parsed.imports.first() {
         return Err(Error::new(
             import.location,
             "imports require parse_file or parse_with_loader",
         ));
     }
-    checker::check(&parsed.program)?;
+    checker::check(&mut parsed.program)?;
     Ok(parsed.program)
 }
 

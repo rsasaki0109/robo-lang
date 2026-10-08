@@ -58,7 +58,7 @@ pub fn parse_with_loader(
         tokens: 0,
     };
     compiler.load(entry, "", 0, Location { line: 1, column: 1 }, &source)?;
-    checker::check(&compiler.program).map_err(|e| e.in_source(Some(&source)))?;
+    checker::check(&mut compiler.program).map_err(|e| e.in_source(Some(&source)))?;
     Ok(compiler.program)
 }
 
