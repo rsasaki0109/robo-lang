@@ -151,3 +151,22 @@ fn function_example_runs_and_invalid_signature_fails_check() {
             .contains("expected number")
     );
 }
+
+#[test]
+fn check_mode_rejects_unit_mismatches_and_normalizes_valid_programs() {
+    let invalid = stdin_run(&["--check"], "move(1s);");
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8(invalid.stderr)
+            .unwrap()
+            .contains("-:1:6: expected number or distance, got duration")
+    );
+    let valid = stdin_run(
+        &[],
+        "speed(50cm/s); move(100cm); wait(500ms); print(250ms);",
+    );
+    assert!(valid.status.success());
+    let text = String::from_utf8(valid.stdout).unwrap();
+    assert!(text.contains("0.25s\n"));
+    assert!(text.contains("final: x=1.000 y=0.000 heading=0.000 time=2.500"));
+}

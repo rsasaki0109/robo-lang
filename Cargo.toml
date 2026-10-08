@@ -3,7 +3,7 @@ name = "robo-lang"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "A small programming language for simulated robot motion"
+description = "A programming language for robot programming, with an interpreter and 2D simulator"
 
 [lib]
 name = "robo_lang"

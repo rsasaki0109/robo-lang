@@ -5,7 +5,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Robo 0.1.0 — simulated robot programming language\n\nUsage: robo [--check] [--max-steps N] <file.robo | ->\n\n  --check        Validate syntax, variable bindings, and types without execution\n  --max-steps N  Statement/loop-iteration budget (default: 100000)\n  -              Read the program from stdin\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUnits: move = metres, turn = counterclockwise degrees,\n       speed = metres/second, wait = simulated seconds.\n";
+const HELP: &str = "Robo 0.1.0 — simulated robot programming language\n\nUsage: robo [--check] [--max-steps N] <file.robo | ->\n\n  --check        Validate syntax, variable bindings, and types without execution\n  --max-steps N  Statement/loop-iteration budget (default: 100000)\n  -              Read the program from stdin\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUnits: move = metres, turn = counterclockwise degrees,\n       speed = metres/second, wait = simulated seconds.\nSuffixes: m, cm, s, ms, deg, m/s, cm/s.\n";
 
 fn main() -> ExitCode {
     match run() {

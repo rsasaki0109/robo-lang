@@ -1,8 +1,9 @@
-use crate::{Error, Location};
+use crate::{Error, Location, types::Type};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Kind {
     Number(f64),
+    Quantity(f64, Type),
     Name(String),
     Text(String),
     Plus,
@@ -104,7 +105,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Error> {
             ',' => Kind::Comma,
             ':' => Kind::Colon,
             '"' => Kind::Text(scanner.string(location)?),
-            c if c.is_ascii_digit() => Kind::Number(scanner.number(c, location)?),
+            c if c.is_ascii_digit() => scanner.number(c, location)?,
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let mut name = String::from(c);
                 while scanner
@@ -156,7 +157,7 @@ impl Scanner<'_> {
         Some(c)
     }
 
-    fn number(&mut self, first: char, location: Location) -> Result<f64, Error> {
+    fn number(&mut self, first: char, location: Location) -> Result<Kind, Error> {
         let mut text = String::from(first);
         while self.chars.peek().is_some_and(char::is_ascii_digit) {
             text.push(self.next().unwrap());
@@ -182,7 +183,42 @@ impl Scanner<'_> {
         if !value.is_finite() {
             return Err(Error::new(location, "number must be finite"));
         }
-        Ok(value)
+        let mut unit = String::new();
+        while self
+            .chars
+            .peek()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            unit.push(self.next().unwrap());
+        }
+        if unit.is_empty() {
+            return Ok(Kind::Number(value));
+        }
+        // Recognize a contiguous speed suffix without consuming division by
+        // an identifier such as `seconds` or `speed_factor`.
+        let mut following = self.chars.clone();
+        if matches!(unit.as_str(), "m" | "cm")
+            && following.next() == Some('/')
+            && following.next() == Some('s')
+            && !following
+                .peek()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            self.next();
+            self.next();
+            unit.push_str("/s");
+        }
+        let (kind, scale) = match unit.as_str() {
+            "m" => (Type::Distance, 1.0),
+            "cm" => (Type::Distance, 0.01),
+            "s" => (Type::Duration, 1.0),
+            "ms" => (Type::Duration, 0.001),
+            "deg" => (Type::Angle, 1.0),
+            "m/s" => (Type::Speed, 1.0),
+            "cm/s" => (Type::Speed, 0.01),
+            _ => return Err(Error::new(location, format!("unknown unit '{unit}'"))),
+        };
+        Ok(Kind::Quantity(value * scale, kind))
     }
 
     fn string(&mut self, location: Location) -> Result<String, Error> {

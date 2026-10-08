@@ -1,7 +1,7 @@
 //! Robo language: parse, validate, and simulate robot programs.
 //!
 //! ```
-//! let program = robo_lang::parse("move(2); turn(90); move(1);")?;
+//! let program = robo_lang::parse("move(2m); turn(90deg); move(100cm);")?;
 //! let result = robo_lang::simulate(&program, 1000)?;
 //! assert!((result.robot.x - 2.0).abs() < 1e-9);
 //! assert!((result.robot.y - 1.0).abs() < 1e-9);
@@ -10,6 +10,7 @@
 mod lexer;
 mod parser;
 mod runtime;
+mod types;
 
 pub use parser::{Program, parse};
 pub use runtime::{Robot, Simulation, simulate};

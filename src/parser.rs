@@ -1,6 +1,7 @@
 use crate::{
     Error, Location,
     lexer::{Kind, Token, lex},
+    types::Type,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,6 +47,7 @@ pub(crate) struct Expr {
 #[derive(Debug)]
 pub(crate) enum ExprKind {
     Number(f64),
+    Quantity(f64, Type),
     Boolean(bool),
     Variable(String),
     Call(String, Vec<Expr>),
@@ -202,9 +204,13 @@ impl Parser {
         match token.kind {
             Kind::Name(name) if name == "number" => Ok(Type::Number),
             Kind::Name(name) if name == "bool" => Ok(Type::Boolean),
+            Kind::Name(name) if name == "distance" => Ok(Type::Distance),
+            Kind::Name(name) if name == "duration" => Ok(Type::Duration),
+            Kind::Name(name) if name == "angle" => Ok(Type::Angle),
+            Kind::Name(name) if name == "speed" => Ok(Type::Speed),
             _ => Err(Error::new(
                 token.location,
-                "expected type 'number' or 'bool'",
+                "expected type 'number', 'bool', 'distance', 'duration', 'angle', or 'speed'",
             )),
         }
     }
@@ -363,6 +369,11 @@ impl Parser {
                 kind: ExprKind::Number(number),
                 height: 1,
             },
+            Kind::Quantity(value, kind) => Expr {
+                location: token.location,
+                kind: ExprKind::Quantity(value, kind),
+                height: 1,
+            },
             Kind::Name(name) if name == "true" || name == "false" => Expr {
                 location: token.location,
                 kind: ExprKind::Boolean(name == "true"),
@@ -452,25 +463,16 @@ impl Parser {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Type {
-    Number,
-    Boolean,
-    Void,
-}
-
 type Scopes = Vec<HashMap<String, Type>>;
 
 fn require(actual: Type, expected: Type, location: Location) -> Result<(), Error> {
     if actual == expected {
         Ok(())
     } else {
-        let expected = match expected {
-            Type::Number => "number",
-            Type::Boolean => "boolean",
-            Type::Void => "no return value",
-        };
-        Err(Error::new(location, format!("expected {expected}")))
+        Err(Error::new(
+            location,
+            format!("expected {}, got {}", expected.name(), actual.name()),
+        ))
     }
 }
 
@@ -532,7 +534,23 @@ fn validate(
             StatementKind::Command(name, expr) => {
                 let kind = validate_expr(expr, scopes, functions)?;
                 if name != "print" {
-                    require(kind, Type::Number, expr.location)?;
+                    let expected = match name.as_str() {
+                        "move" => Type::Distance,
+                        "wait" => Type::Duration,
+                        "turn" => Type::Angle,
+                        "speed" => Type::Speed,
+                        _ => unreachable!(),
+                    };
+                    if kind != Type::Number && kind != expected {
+                        return Err(Error::new(
+                            expr.location,
+                            format!(
+                                "expected number or {}, got {}",
+                                expected.name(),
+                                kind.name()
+                            ),
+                        ));
+                    }
                 }
             }
             StatementKind::Call(name, arguments) => {
@@ -589,6 +607,7 @@ fn validate_expr(
 ) -> Result<Type, Error> {
     match &expr.kind {
         ExprKind::Number(_) => Ok(Type::Number),
+        ExprKind::Quantity(_, kind) => Ok(*kind),
         ExprKind::Boolean(_) => Ok(Type::Boolean),
         ExprKind::Call(name, arguments) => {
             let kind = validate_call(name, arguments, expr.location, scopes, functions)?;
@@ -607,12 +626,9 @@ fn validate_expr(
             .copied()
             .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'"))),
         ExprKind::Negate(inner) | ExprKind::Positive(inner) => {
-            require(
-                validate_expr(inner, scopes, functions)?,
-                Type::Number,
-                expr.location,
-            )?;
-            Ok(Type::Number)
+            let kind = validate_expr(inner, scopes, functions)?;
+            require_numeric(kind, expr.location)?;
+            Ok(kind)
         }
         ExprKind::Not(inner) => {
             require(
@@ -635,16 +651,36 @@ fn validate_expr(
                     require(right_type, Type::Boolean, right.location)?;
                     Ok(Type::Boolean)
                 }
+                Kind::Star | Kind::Slash => {
+                    require_numeric(left_type, left.location)?;
+                    require_numeric(right_type, right.location)?;
+                    let kind = if *operator == Kind::Star {
+                        left_type.multiply(right_type)
+                    } else {
+                        left_type.divide(right_type)
+                    };
+                    kind.ok_or_else(|| {
+                        Error::new(
+                            expr.location,
+                            format!(
+                                "unsupported dimensional arithmetic between {} and {}",
+                                left_type.name(),
+                                right_type.name()
+                            ),
+                        )
+                    })
+                }
                 _ => {
-                    require(left_type, Type::Number, left.location)?;
-                    require(right_type, Type::Number, right.location)?;
+                    require_numeric(left_type, left.location)?;
+                    require_numeric(right_type, right.location)?;
+                    require(right_type, left_type, right.location)?;
                     if matches!(
                         operator,
                         Kind::Less | Kind::LessEqual | Kind::Greater | Kind::GreaterEqual
                     ) {
                         Ok(Type::Boolean)
                     } else {
-                        Ok(Type::Number)
+                        Ok(left_type)
                     }
                 }
             }
@@ -684,4 +720,12 @@ fn validate_call(
         )?;
     }
     Ok(function.return_type)
+}
+
+fn require_numeric(kind: Type, location: Location) -> Result<(), Error> {
+    if kind.numeric() {
+        Ok(())
+    } else {
+        Err(Error::new(location, "expected number or quantity"))
+    }
 }

@@ -2,6 +2,7 @@ use crate::{
     Error, Location, Program,
     lexer::Kind,
     parser::{Expr, ExprKind, Function, Statement, StatementKind},
+    types::Type,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,6 +15,7 @@ pub struct Robot {
     pub heading: f64,
     /// Metres per simulated second.
     pub speed: f64,
+    /// Simulated seconds.
     pub elapsed: f64,
 }
 
@@ -87,7 +89,8 @@ impl Runner<'_> {
     }
     fn eval_inner(&mut self, expr: &Expr) -> Result<Value, Error> {
         let value = match &expr.kind {
-            ExprKind::Number(value) => Value::Number(*value),
+            ExprKind::Number(value) => Value::Number(*value, Type::Number),
+            ExprKind::Quantity(value, kind) => Value::Number(*value, *kind),
             ExprKind::Boolean(value) => Value::Boolean(*value),
             ExprKind::Call(name, arguments) => self
                 .call(name, arguments, expr.location)?
@@ -98,8 +101,11 @@ impl Runner<'_> {
                 .rev()
                 .find_map(|scope| scope.get(name))
                 .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'")))?,
-            ExprKind::Negate(inner) => Value::Number(-self.number(inner)?),
-            ExprKind::Positive(inner) => Value::Number(self.number(inner)?),
+            ExprKind::Negate(inner) => {
+                let (value, kind) = self.eval(inner)?.quantity(expr.location)?;
+                Value::Number(-value, kind)
+            }
+            ExprKind::Positive(inner) => self.eval(inner)?,
             ExprKind::Not(inner) => Value::Boolean(!self.boolean(inner)?),
             ExprKind::Binary(left, Kind::And, right) => {
                 Value::Boolean(self.boolean(left)? && self.boolean(right)?)
@@ -114,16 +120,29 @@ impl Runner<'_> {
                     Kind::EqualEqual => Value::Boolean(left_value == right_value),
                     Kind::NotEqual => Value::Boolean(left_value != right_value),
                     _ => {
-                        let left = left_value.number(expr.location)?;
-                        let right = right_value.number(expr.location)?;
+                        let (left, left_kind) = left_value.quantity(expr.location)?;
+                        let (right, right_kind) = right_value.quantity(expr.location)?;
                         match operator {
-                            Kind::Plus => Value::Number(left + right),
-                            Kind::Minus => Value::Number(left - right),
-                            Kind::Star => Value::Number(left * right),
+                            Kind::Plus => Value::Number(left + right, left_kind),
+                            Kind::Minus => Value::Number(left - right, left_kind),
+                            Kind::Star => Value::Number(
+                                left * right,
+                                left_kind.multiply(right_kind).ok_or_else(|| {
+                                    Error::new(
+                                        expr.location,
+                                        "unsupported dimensional multiplication",
+                                    )
+                                })?,
+                            ),
                             Kind::Slash if right == 0.0 => {
                                 return Err(Error::new(expr.location, "division by zero"));
                             }
-                            Kind::Slash => Value::Number(left / right),
+                            Kind::Slash => Value::Number(
+                                left / right,
+                                left_kind.divide(right_kind).ok_or_else(|| {
+                                    Error::new(expr.location, "unsupported dimensional division")
+                                })?,
+                            ),
                             Kind::Less => Value::Boolean(left < right),
                             Kind::LessEqual => Value::Boolean(left <= right),
                             Kind::Greater => Value::Boolean(left > right),
@@ -134,7 +153,7 @@ impl Runner<'_> {
                 }
             }
         };
-        if let Value::Number(number) = value {
+        if let Value::Number(number, _) = value {
             if !number.is_finite() {
                 return Err(Error::new(
                     expr.location,
@@ -257,7 +276,7 @@ impl Runner<'_> {
                 StatementKind::Command(name, expr) if name == "print" => {
                     let value = self.eval(expr)?;
                     self.result.output.push(match value {
-                        Value::Number(number) => number.to_string(),
+                        Value::Number(number, kind) => format!("{number}{}", kind.suffix()),
                         Value::Boolean(boolean) => boolean.to_string(),
                     });
                 }
@@ -319,14 +338,20 @@ pub(crate) fn clean(value: f64) -> f64 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Value {
-    Number(f64),
+    Number(f64, Type),
     Boolean(bool),
 }
 
 impl Value {
+    fn quantity(self, location: Location) -> Result<(f64, Type), Error> {
+        match self {
+            Self::Number(value, kind) => Ok((value, kind)),
+            Self::Boolean(_) => Err(Error::new(location, "expected number or quantity")),
+        }
+    }
     fn number(self, location: Location) -> Result<f64, Error> {
         match self {
-            Self::Number(value) => Ok(value),
+            Self::Number(value, _) => Ok(value),
             Self::Boolean(_) => Err(Error::new(location, "expected number")),
         }
     }
