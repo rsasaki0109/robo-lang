@@ -1,0 +1,46 @@
+// Match expressions choose typed values for bindings, returns, and arguments.
+enum Option<T> { Some(T), None }
+enum Result<T, E> { Ok(T), Err(E) }
+enum Task { Advance(distance), Pause(duration), Finish }
+
+fn unwrap_or<T>(value: Option<T>, fallback: T) -> T {
+    return match value {
+        Option::Some(item) => item,
+        Option::None => fallback,
+    };
+}
+
+fn describe(task: Task) -> string {
+    return match task {
+        Task::Advance(step) => "advance: " + str(step),
+        Task::Pause(duration) => "pause: " + str(duration),
+        Task::Finish => "finish",
+    };
+}
+
+let reading: Option<distance> = Option::Some(50cm);
+let step = match reading {
+    Option::Some(value) => value,
+    Option::None => 0m,
+};
+print("step: " + str(step));
+move(step);
+print("fallback: " + unwrap_or(Option::None, "no reading"));
+
+let result: Result<distance, string> = Result::Ok(position_x());
+print(match result {
+    Result::Ok(position) => "position: " + str(position),
+    Result::Err(message) => "error: " + message,
+});
+
+let tasks = [Task::Advance(25cm), Task::Pause(500ms), Task::Finish];
+for task in tasks {
+    print(describe(task));
+    if match task { Task::Finish => true, _ => false } {
+        break;
+    }
+    let travel = match task { Task::Advance(value) => value, _ => 0m };
+    if travel != 0m { move(travel); }
+    let pause = match task { Task::Pause(value) => value, _ => 0s };
+    if pause > 0s { wait(pause); }
+}

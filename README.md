@@ -44,6 +44,7 @@ cargo run --locked --offline -- examples/strings.robo
 cargo run --locked --offline -- examples/tasks.robo
 cargo run --locked --offline -- examples/history.robo
 cargo run --locked --offline -- examples/generics.robo
+cargo run --locked --offline -- examples/match_values.robo
 ```
 
 四角形の例の最後の出力は以下です。移動・旋回・待機ごとの状態も表示されます。
@@ -88,6 +89,7 @@ printf 'move(2); turn(90); move(1);\n' | ./target/release/robo -
 | enum | `enum State { Idle, Moving(distance) }` | 種類ごとに必要なデータを保持 |
 | ジェネリクス | `fn identity<T>(value: T) -> T { return value; }` | 型引数で関数・構造体・enumを再利用 |
 | パターン分岐 | `match state { State::Idle => {}, State::Moving(d) => { move(d); } }` | 全種類を検査して分岐 |
+| 分岐の値 | `let step = match reading { Option::Some(d) => d, Option::None => 0m };` | match式の結果を変数・戻り値・引数に使う |
 | モジュール | `import "motion.robo" as motion;` | 別ファイルの関数・型を使う |
 | 配列 | `let route: [Point] = [Point(x: 1m, y: 0m)];` | 同じ型の値を順番に保持 |
 | 文字列 | `let name: string = "R-01 🤖";` | Unicodeテキストを変数や関数で扱う |
@@ -103,7 +105,7 @@ printf 'move(2); turn(90); move(1);\n' | ./target/release/robo -
 | 文字列表示 | `print("完了");` | 文字列を表示 |
 | コメント | `// 前進する` | 行末までをコメントにする |
 
-文の末尾には `;` が必要です。`repeat`、`while`、`for`、`if`、`match`、`fn`、`struct`、`enum` の閉じ括弧の後には付けません。
+文の末尾には `;` が必要です。`repeat`、`while`、`for`、`if`、match文、`fn`、`struct`、`enum` の閉じ括弧の後には付けません。
 
 変数には単位なし数値、真偽値（`true`、`false`）、文字列、距離、時間、角度、速度、構造体、enum、配列を保持できます。型は定義時に決まり、違う型の値は代入できません。繰り返しの中で定義した変数はそのブロックだけで使え、毎回作り直されます。外側の変数への代入は次の繰り返しにも引き継がれます。同じスコープでの変数の二重定義は禁止です。繰り返し回数は開始時に一度だけ評価します。
 
@@ -314,7 +316,7 @@ match state {
 
 モジュールのenumも `control::State` 型、`control::State::Moving(1m)` の値、`control::State::Moving(d)` のパターンとして使えます。同じファイルを別名で読み込んでも同じ型です。
 
-現在のmatchは文です。値を返すmatch式、分岐条件のガード、入れ子のパターン、数値や真偽値のパターンには未対応です。再帰的なenum型も、配列・構造体を経由する場合を含め拒否します。enumには1〜64個のバリアントを定義でき、各バリアントのデータは64個までです。
+分岐条件のガード、入れ子のパターン、数値や真偽値のパターンには未対応です。再帰的なenum型も、配列・構造体を経由する場合を含め拒否します。enumには1〜64個のバリアントを定義でき、各バリアントのデータは64個までです。
 
 状態を遷移させて最大2メートル進む例は `examples/states.robo` にあります。障害物がある場合は50センチ手前で停止します。
 
@@ -325,6 +327,43 @@ cargo run -- --obstacle 2 -1 2.1 1 --html target/states.html examples/states.rob
 ```
 
 障害物がない場合は4秒で2メートル、上の配置では3秒で1.5メートル進みます。最後の状態はどちらも `State::Stopped` です。
+
+## 値を返すmatch式
+
+`match 値 { パターン => 式, ... }` は選ばれた分岐の値を返します。変数の初期値、代入、関数の引数・戻り値、計算や条件の一部として使えます。
+
+```text
+enum Option<T> { Some(T), None }
+
+fn unwrap_or<T>(reading: Option<T>, fallback: T) -> T {
+    return match reading {
+        Option::Some(value) => value,
+        Option::None => fallback,
+    };
+}
+
+let reading = Option::Some(50cm);
+let step = match reading {
+    Option::Some(value) => value,
+    Option::None => 0m,
+};
+move(step);
+print(unwrap_or(Option::None, "no reading"));
+```
+
+- 対象はenumです。match文と同じく、対象を一度評価し、全バリアントの網羅性・重複・到達しない分岐・取り出すデータの型を検査します。最後の `_ => 式` で残りのバリアントを扱えます。
+- 各分岐は値を返す式を1つ書き、分岐の間には `,` が必要です。最後の `,` は省略できます。`let ... = match ...;` や `return match ...;` の文末には `;` を付けます。複数の文や `break`・`continue`・`return` を分岐で実行するときは、ブロックを持つmatch文や関数を使います。値を返すブロック式は未対応です。
+- すべての分岐は同じ型を返す必要があります。物理量も厳密に検査し、距離と時間を混ぜるとエラーです。選ばれない分岐や使わない関数も検査します。値を返さない関数呼び出しは分岐の結果に使えません。
+- 結果を受け取る型から、各分岐の空配列やジェネリック型を推論できます。`let values: [number] = match state { ... => [], ... => [] };` が使えます。受け取る型がない場合は、型の分かる別の分岐から補います。例えば `... => Option::None, ... => Option::Some(1)` は両方を `Option<number>` とします。型を決められない場合は型注釈や型引数の明示が必要です。対象のenum型は対象の式から決め、分岐や結果の型からは逆算しません。
+- パターンの変数はその分岐の式の中でだけ使え、外側の同名変数を隠せます。`_` でデータを捨てられます。返す配列・構造体・enumも値として扱い、結果を更新しても元の値は変わりません。
+- 実行するのは選ばれた式だけです。ほかの分岐のセンサー・関数・配列の変更・実行時エラーは発生しません。`&&`・`||` の短絡評価でmatch式全体を飛ばす場合は、対象の式も評価しません。match式の入れ子も使え、既存の式の深さ・呼び出し・実行予算の上限を適用します。
+
+`Option<T>`・`Result<T, E>` の値を処理し、match式で移動量・待機時間・終了条件を選ぶ例は `examples/match_values.robo` にあります。0.75メートル進み、経過時間は1.25秒です。
+
+```bash
+cargo run -- --check examples/match_values.robo
+cargo run -- --html target/match-values.html examples/match_values.robo
+```
 
 ## ジェネリクス
 
@@ -362,7 +401,7 @@ print(missing); // Option<string>::None
 - 変数の型注釈、代入先、関数の引数・戻り値など、受け取る型が分かっている場合はそこからも推論します。`let reading: Option<distance> = Option::None;` や `let values: [number] = identity([]);` が使えます。入れ子の呼び出し・フィールドの生成・配列要素にも型を渡します。
 - 同じ呼び出しの後ろの引数や別のフィールドから、空の配列・データのないバリアントの型を補えます。例えば `append([], "ready")` は `fn append<T>(values: [T], value: T) -> [T]` の `T` を `string` と推論します。`[Option::None, Option::Some(1)]` も同じ要素型を推論します。等価比較は相手の型、論理演算は真偽値型を文脈として使います。値の実行順は記述した順のままです。
 - 型をひとつに決められない `print(Option::None);` や `identity([]);` はエラーです。受け取る値に型注釈を付けるか、`Option::<distance>::None` や `identity::<[number]>([])` のように型引数を明示してください。明示した型引数は優先し、省略した場合だけ推論します。複数の型引数の一部だけの指定、`_` による穴、既定値は未対応です。`Option::Some::<distance>(50cm)` の書き方も使えます。
-- 推論は式とその受け取り先の範囲で行います。後続の文、matchの分岐、フィールド参照・添字・算術式の結果からは型を逆算しません。必要な場合は途中の値に型注釈を付けるか型引数を明示します。例えば `let value = Option::None;` の型を、後の `value = Option::Some(1);` から決めることはできません。
+- 推論は式とその受け取り先の範囲で行います。後続の文、matchのパターン、フィールド参照・添字・算術式の結果からは型を逆算しません。必要な場合は途中の値に型注釈を付けるか型引数を明示します。例えば `let value = Option::None;` の型を、後の `value = Option::Some(1);` から決めることはできません。
 - `match` のパターンは `Option::Some(value)` のままです。対象の `Option<distance>` からデータの型を決め、すべての分岐の型と網羅性を検査します。
 - 数値・真偽値・文字列・物理量・構造体・enum・配列を型引数として渡せます。`Option<Option<number>>` や `[Box<string>]` も使えます。`Result<T, E>` のように複数の型パラメータを持つenumも定義できます。
 - 型引数は型の同一性に含まれます。`Option<number>` と `Option<string>` は異なる型で、代入・比較・配列要素・関数の引数でも取り違えるとエラーになります。フィールドやデータを持たない型にもこの規則を適用します。表示には `Box<distance>(value: 0.5m)` のように具体的な型を含めます。
@@ -600,7 +639,7 @@ wait(travel_time(distance, pace));
 
 ジェネリック関数の呼び出しや構造体・enumの生成では、明示・推論した型引数を具体化し、型の各構成要素も1ステップとして数えます。例えば `identity::<[[number]]>([])` の型引数は配列2層と数値型の3ステップです。明示と推論の同じ型引数は同じ実行コストです。ジェネリックではない呼び出しには追加しません。
 
-matchには文の1ステップに加え、選ばれた分岐までに検査した各パターンを1ステップ、データを取り出す各位置を1ステップとして数えます。`_` で捨てるデータも数えます。
+match文は文の1ステップ、match式は式の1ステップに加え、選ばれた分岐までに検査した各パターンを1ステップ、データを取り出す各位置を1ステップとして数えます。`_` で捨てるデータも数えます。match式を含む外側の文は、その文の通常のステップも消費します。
 
 forには文の1ステップ、対象の式の通常の評価コスト、実際に開始した各反復の1ステップを数えます。空の本体も予算を消費します。文字列は先頭から一度だけ走査し、各Unicodeスカラー値の読み取りを反復のステップに含めます。`break` 以降の要素は巡回しません。
 
@@ -623,8 +662,8 @@ cargo test --locked --offline
 cargo build --release --locked --offline
 ```
 
-GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化・データ経路・モジュール分割・状態制御・作業ログ・作業巡回・計測履歴・ジェネリクスのサンプルのHTML生成を設定しています。
-成功した実行の `robo-viewer` アーティファクトから、`viewer.html`、`route.html`、`modules.html`、`states.html`、`strings.html`、`tasks.html`、`history.html`、`generics.html` をダウンロードできます。保持期間は14日です。
+GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化・データ経路・モジュール分割・状態制御・作業ログ・作業巡回・計測履歴・ジェネリクス・match式のサンプルのHTML生成を設定しています。
+成功した実行の `robo-viewer` アーティファクトから、`viewer.html`、`route.html`、`modules.html`、`states.html`、`strings.html`、`tasks.html`、`history.html`、`generics.html`、`match-values.html` をダウンロードできます。保持期間は14日です。
 
 ブラウザでの操作確認は追加の検証です。PythonのPlaywrightとChromiumがある環境では、以下で再生・シーク・表示切り替え・画面幅・大きな座標・出力文字列の扱いを検証できます。このクラウド環境では両方を使用できます。Rustの通常のビルド・テストには不要です。
 
@@ -632,7 +671,7 @@ GitHub Actionsでも同じチェックと四角形・関数・単位付き・セ
 python3 scripts/test_viewer.py --screenshots target/viewer
 ```
 
-Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/` に迂回経路・スマートフォン表示・作業ログ・作業巡回・計測履歴・ジェネリクスの画像として保存します。
+Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/` に迂回経路・スマートフォン表示・作業ログ・作業巡回・計測履歴・ジェネリクス・match式の画像として保存します。
 
 - `src/lexer.rs`: トークン化と文字列・数値の解析
 - `src/parser.rs`: 構文解析とASTの構築
@@ -648,7 +687,7 @@ Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確�
 - `src/viewer.rs`、`src/viewer.html`: 実行結果のHTML出力とブラウザでの再生
 - `src/main.rs`: ファイル・標準入力を扱うCLI
 - `tests/`: 言語仕様とCLIの統合テスト
-- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御、可視化、構造体・配列による経路、モジュール分割、enumによる状態制御、文字列による作業ログ、forによる作業巡回、計測履歴と帰還、ジェネリック型と関数のサンプル
+- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御、可視化、構造体・配列による経路、モジュール分割、enumによる状態制御、文字列による作業ログ、forによる作業巡回、計測履歴と帰還、ジェネリック型と関数、値を返すmatch式のサンプル
 - `scripts/test_viewer.py`: 任意で実行するブラウザでの検証
 
 ライブラリからは `robo_lang::parse` と `robo_lang::simulate` を使用できます。`simulate` は座標、向き、速度、経過時間、出力ログ、ステップ数、操作ごとの `frames` を返します。各 `Frame` はロボット状態、`Action`、ソース位置と任意のファイル名 `source`、記録時点のステップ数を持ちます。

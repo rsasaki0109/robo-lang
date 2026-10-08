@@ -19,10 +19,10 @@ fn last<T>(values: [T]) -> Option<T> {
 }
 
 fn unwrap_or<T>(value: Option<T>, fallback: T) -> T {
-    match value {
-        Option::Some(item) => { return item; },
-        Option::None => { return fallback; },
-    }
+    return match value {
+        Option::Some(item) => item,
+        Option::None => fallback,
+    };
 }
 
 print(identity(42));

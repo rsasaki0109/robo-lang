@@ -275,6 +275,31 @@ def main():
             generics.screenshot(path=str(args.screenshots / "generics.png"), full_page=True)
         print("PASS: concrete generic type names, empty Option fallback, and robot playback")
 
+        match_values = load("match-values", Path("examples/match_values.robo"))
+        assert match_values.locator("#x").inner_text() == "0.750 m"
+        assert match_values.locator("#elapsed").inner_text() == "1.250 s"
+        log = match_values.locator("#log").inner_text()
+        assert "fallback: no reading" in log and "position: 0.5m" in log
+        assert "advance: 0.25m" in log and "pause: 0.5s" in log
+        assert "finish" in log
+        match_data = json.loads(match_values.locator("#simulation-data").text_content())
+        assert len(match_data["frames"]) == 4
+        seek(match_values, 0)
+        assert match_values.locator("#x").inner_text() == "0.000 m"
+        seek(match_values, 1)
+        assert match_values.locator("#x").inner_text() == "0.500 m"
+        seek(match_values, 2)
+        assert match_values.locator("#action").inner_text() == "move(0.250m)"
+        assert match_values.locator("#x").inner_text() == "0.750 m"
+        seek(match_values, 3)
+        assert match_values.locator("#action").inner_text() == "wait(0.500s)"
+        assert match_values.locator("#elapsed").inner_text() == "1.250 s"
+        assert "match_values.robo" in match_values.locator("#source-location").inner_text()
+        finite_geometry(match_values)
+        if args.screenshots:
+            match_values.screenshot(path=str(args.screenshots / "match-values.png"), full_page=True)
+        print("PASS: match expression values, generic fallbacks, task branching, and playback")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

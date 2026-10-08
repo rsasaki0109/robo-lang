@@ -98,6 +98,20 @@
 //!            ["42", "Option<distance>::None"]);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! Match expressions return typed values and check every variant:
+//! ```
+//! let program = robo_lang::parse(
+//!     "enum Option<T> { Some(T), None }
+//!      let reading = Option::Some(50cm);
+//!      let step = match reading {
+//!          Option::Some(value) => value,
+//!          Option::None => 0m,
+//!      };
+//!      move(step);"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.5);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
 mod generics;

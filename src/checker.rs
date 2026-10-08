@@ -4,7 +4,7 @@ use crate::{
     generics::{self, TypeValidator},
     inference::{self, Inference, Resolutions},
     lexer::Kind,
-    parser::{Access, Expr, ExprKind, MatchArm, Program, Statement, StatementKind},
+    parser::{Access, Expr, ExprKind, MatchArm, MatchExprArm, Program, Statement, StatementKind},
     types::Type,
 };
 use std::collections::{HashMap, HashSet};
@@ -303,45 +303,72 @@ impl Checker<'_> {
         loop_depth: usize,
     ) -> Result<bool, Error> {
         let kind = self.expr(expr, None)?;
+        let scopes = self.match_patterns(
+            &kind,
+            expr.location,
+            arms.iter().map(|arm| {
+                (
+                    arm.location,
+                    arm.variant.as_deref(),
+                    arm.bindings.as_slice(),
+                )
+            }),
+        )?;
+        let mut all_return = !arms.is_empty();
+        for (arm, bindings) in arms.iter().zip(scopes) {
+            self.scopes.push(bindings);
+            let result = self.validate(&arm.body, return_type, loop_depth);
+            self.scopes.pop();
+            all_return &= result?;
+        }
+        Ok(all_return)
+    }
+
+    fn match_patterns<'a>(
+        &self,
+        kind: &Type,
+        subject_location: Location,
+        arms: impl Iterator<Item = (Location, Option<&'a str>, &'a [String])>,
+    ) -> Result<Vec<HashMap<String, Type>>, Error> {
         let Some((name, types)) = kind.nominal() else {
-            return Err(Error::new(expr.location, "match requires an enum value"));
+            return Err(Error::new(subject_location, "match requires an enum value"));
         };
         let program = self.program;
         let definition = program
             .enumerations
             .get(name)
-            .ok_or_else(|| Error::new(expr.location, "match requires an enum value"))?;
+            .ok_or_else(|| Error::new(subject_location, "match requires an enum value"))?;
         let mut seen = HashSet::new();
         let mut wildcard = false;
-        let mut all_return = !arms.is_empty();
-        for arm in arms {
+        let mut scopes = Vec::new();
+        for (location, variant, names) in arms {
             if wildcard || seen.len() == definition.variants.len() {
-                return Err(Error::new(arm.location, "unreachable match arm"));
+                return Err(Error::new(location, "unreachable match arm"));
             }
             let mut bindings = HashMap::new();
-            if let Some(path) = &arm.variant {
-                let (enum_type, payload) = enum_variant(program, path, types, arm.location)?;
-                require(&enum_type, &kind, arm.location)?;
+            if let Some(path) = variant {
+                let (enum_type, payload) = enum_variant(program, path, types, location)?;
+                require(&enum_type, kind, location)?;
                 if !seen.insert(path.rsplit_once("::").unwrap().1.to_owned()) {
                     return Err(Error::new(
-                        arm.location,
+                        location,
                         format!("duplicate match arm '{path}'"),
                     ));
                 }
-                if arm.bindings.len() != payload.len() {
+                if names.len() != payload.len() {
                     return Err(Error::new(
-                        arm.location,
+                        location,
                         format!(
                             "pattern '{path}' expects {} bindings, got {}",
                             payload.len(),
-                            arm.bindings.len()
+                            names.len()
                         ),
                     ));
                 }
-                for (binding, kind) in arm.bindings.iter().zip(payload) {
+                for (binding, kind) in names.iter().zip(payload) {
                     if binding != "_" && bindings.insert(binding.clone(), kind.clone()).is_some() {
                         return Err(Error::new(
-                            arm.location,
+                            location,
                             format!("duplicate pattern binding '{binding}'"),
                         ));
                     }
@@ -349,10 +376,7 @@ impl Checker<'_> {
             } else {
                 wildcard = true;
             }
-            self.scopes.push(bindings);
-            let result = self.validate(&arm.body, return_type, loop_depth);
-            self.scopes.pop();
-            all_return &= result?;
+            scopes.push(bindings);
         }
         if !wildcard && seen.len() != definition.variants.len() {
             let missing = definition
@@ -363,11 +387,70 @@ impl Checker<'_> {
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(Error::new(
-                expr.location,
+                subject_location,
                 format!("non-exhaustive match; missing variants: {missing}"),
             ));
         }
-        Ok(all_return)
+        Ok(scopes)
+    }
+
+    fn match_expression(
+        &mut self,
+        subject: &Expr,
+        arms: &[MatchExprArm],
+        expected: Option<&Type>,
+    ) -> Result<Type, Error> {
+        let kind = self.expr(subject, None)?;
+        let scopes = self.match_patterns(
+            &kind,
+            subject.location,
+            arms.iter().map(|arm| {
+                (
+                    arm.location,
+                    arm.variant.as_deref(),
+                    arm.bindings.as_slice(),
+                )
+            }),
+        )?;
+        if let Some(expected) = expected {
+            for (arm, bindings) in arms.iter().zip(&scopes) {
+                self.arm_value(&arm.value, bindings, Some(expected))?;
+            }
+            return Ok(expected.clone());
+        }
+        let mut inferred = None;
+        let mut deferred = None;
+        for (index, (arm, bindings)) in arms.iter().zip(&scopes).enumerate() {
+            match self.arm_value(&arm.value, bindings, None) {
+                Ok(kind) => {
+                    inferred = Some((index, kind));
+                    break;
+                }
+                Err(error) if inference::needs_context(&error) => {
+                    deferred.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let (first, kind) = inferred.ok_or_else(|| deferred.unwrap())?;
+        for (index, (arm, bindings)) in arms.iter().zip(&scopes).enumerate() {
+            if index != first {
+                self.arm_value(&arm.value, bindings, Some(&kind))?;
+            }
+        }
+        Ok(kind)
+    }
+
+    fn arm_value(
+        &mut self,
+        expr: &Expr,
+        bindings: &HashMap<String, Type>,
+        expected: Option<&Type>,
+    ) -> Result<Type, Error> {
+        self.scopes.push(bindings.clone());
+        let result = self.expr(expr, expected);
+        self.scopes.pop();
+        result
     }
 
     fn block(
@@ -401,6 +484,8 @@ impl Checker<'_> {
                 ));
             }
             kind
+        } else if let ExprKind::Match(subject, arms) = &expr.kind {
+            self.match_expression(subject, arms, expected)?
         } else {
             self.expr_inner(expr, expected)?
         };
@@ -450,7 +535,9 @@ impl Checker<'_> {
                 let (kind, _) = enum_variant(program, path, &types, expr.location)?;
                 kind
             }
-            ExprKind::Call(_, _, _) => unreachable!("calls are dispatched by expr"),
+            ExprKind::Call(_, _, _) | ExprKind::Match(_, _) => {
+                unreachable!("calls and matches are dispatched by expr")
+            }
             ExprKind::Construct(name, types, fields) => {
                 let program = self.program;
                 let definition = program

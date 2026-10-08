@@ -931,3 +931,71 @@ fn ambiguous_inference_and_conflicting_types_fail_without_success_output_or_html
         );
     }
 }
+
+#[test]
+fn match_expressions_are_checked_for_result_types_patterns_and_exhaustiveness() {
+    for source in [
+        "enum E { A, B } print(match E::A { E::A => 1 });",
+        "enum E { A, B } print(match E::A { E::A => 1m, E::B => 1s });",
+        "enum E { A, B } fn unused() -> number { return match E::A { E::A => 1, E::B => false }; }",
+        "enum E { A, B } print(match E::A { E::A => [], E::B => [] });",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .starts_with("-:1:")
+        );
+    }
+    let source = "enum E { A, B } let values: [number] = match E::A { E::A => [], E::B => [] }; print(values);";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let output = stdin_run(&[], source);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("[]\n")
+    );
+}
+
+#[test]
+fn match_arm_runtime_failures_leave_no_success_output_or_html() {
+    let source = "enum E { A, B } let values: [number] = []; print(match E::B { E::A => 0, E::B => pop(values) });";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let scratch = Scratch::new();
+    let destination = scratch.file("failed-match.html");
+    let output = stdin_run(&["--html", &destination], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!std::path::Path::new(&destination).exists());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("cannot pop an empty array")
+    );
+}
+
+#[test]
+fn match_value_example_checks_runs_and_exports_the_selected_robot_actions() {
+    let path = format!("{}/examples/match_values.robo", env!("CARGO_MANIFEST_DIR"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{:?}", check.stderr);
+    let scratch = Scratch::new();
+    let destination = scratch.file("match-values.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &destination, &path])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("fallback: no reading"));
+    assert!(text.contains("final: x=0.750 y=0.000 heading=0.000 time=1.250"));
+    let html = std::fs::read_to_string(destination).unwrap();
+    assert!(html.contains("position: 0.5m"));
+    assert!(html.contains("pause: 0.5s"));
+}

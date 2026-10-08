@@ -141,6 +141,12 @@ impl Resolutions {
                     self.expr(value, source);
                 }
             }
+            ExprKind::Match(subject, arms) => {
+                self.expr(subject, source);
+                for arm in arms {
+                    self.expr(&mut arm.value, source);
+                }
+            }
             ExprKind::Array(elements) => {
                 for element in elements {
                     self.expr(element, source);

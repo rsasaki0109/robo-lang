@@ -43,6 +43,14 @@ pub(crate) struct MatchArm {
 }
 
 #[derive(Debug)]
+pub(crate) struct MatchExprArm {
+    pub location: Location,
+    pub variant: Option<String>,
+    pub bindings: Vec<String>,
+    pub value: Expr,
+}
+
+#[derive(Debug)]
 pub(crate) struct Place {
     pub name: String,
     pub accesses: Vec<Access>,
@@ -132,6 +140,7 @@ pub(crate) enum ExprKind {
     Positive(Box<Expr>),
     Not(Box<Expr>),
     Binary(Box<Expr>, Kind, Box<Expr>),
+    Match(Box<Expr>, Vec<MatchExprArm>),
 }
 
 /// Parse syntax and validate bindings and types, including unexecuted branches.
@@ -567,32 +576,65 @@ impl Parser {
             },
         ))
     }
+    fn match_pattern(&mut self) -> Result<(Location, Option<String>, Vec<String>), Error> {
+        let location = self.peek().location;
+        let first = self.name()?;
+        let variant = if first == "_" {
+            None
+        } else {
+            Some(self.qualified_tail(first)?)
+        };
+        let mut bindings = Vec::new();
+        if variant.is_some() && self.peek().kind == Kind::LeftParen {
+            self.take();
+            while self.peek().kind != Kind::RightParen {
+                bindings.push(self.name()?);
+                if bindings.len() > 64 {
+                    return Err(Error::new(location, "pattern exceeds 64 bindings"));
+                }
+                if self.peek().kind != Kind::Comma {
+                    break;
+                }
+                self.take();
+            }
+            self.expect(Kind::RightParen, "')'")?;
+        }
+        self.expect(Kind::FatArrow, "'=>'")?;
+        Ok((location, variant, bindings))
+    }
+    fn match_expression(&mut self, location: Location, depth: usize) -> Result<Expr, Error> {
+        let subject = self.expr(0, depth + 1)?;
+        self.expect(Kind::LeftBrace, "'{'")?;
+        let mut arms = Vec::new();
+        let mut height = subject.height;
+        while self.peek().kind != Kind::RightBrace {
+            let (location, variant, bindings) = self.match_pattern()?;
+            let value = self.expr(0, depth + 1)?;
+            height = height.max(value.height);
+            arms.push(MatchExprArm {
+                location,
+                variant,
+                bindings,
+                value,
+            });
+            if arms.len() > 65 {
+                return Err(Error::new(location, "match exceeds 65 arms"));
+            }
+            if self.peek().kind != Kind::RightBrace {
+                self.expect(Kind::Comma, "',' between match expression arms")?;
+            }
+        }
+        self.take();
+        Ok(Expr {
+            location,
+            kind: ExprKind::Match(Box::new(subject), arms),
+            height: height + 1,
+        })
+    }
     fn match_arms(&mut self, depth: usize) -> Result<Vec<MatchArm>, Error> {
         let mut arms = Vec::new();
         while self.peek().kind != Kind::RightBrace {
-            let location = self.peek().location;
-            let first = self.name()?;
-            let variant = if first == "_" {
-                None
-            } else {
-                Some(self.qualified_tail(first)?)
-            };
-            let mut bindings = Vec::new();
-            if variant.is_some() && self.peek().kind == Kind::LeftParen {
-                self.take();
-                while self.peek().kind != Kind::RightParen {
-                    bindings.push(self.name()?);
-                    if bindings.len() > 64 {
-                        return Err(Error::new(location, "pattern exceeds 64 bindings"));
-                    }
-                    if self.peek().kind != Kind::Comma {
-                        break;
-                    }
-                    self.take();
-                }
-                self.expect(Kind::RightParen, "')'")?;
-            }
-            self.expect(Kind::FatArrow, "'=>'")?;
+            let (location, variant, bindings) = self.match_pattern()?;
             self.expect(Kind::LeftBrace, "'{'")?;
             let body = self.block(depth + 1)?;
             arms.push(MatchArm {
@@ -926,6 +968,7 @@ impl Parser {
                 kind: ExprKind::Boolean(name == "true"),
                 height: 1,
             },
+            Kind::Name(name) if name == "match" => self.match_expression(token.location, depth)?,
             Kind::Name(name) if matches!(self.peek().kind, Kind::LeftParen | Kind::DoubleColon) => {
                 let (name, types) = self.value_path(name)?;
                 if self.peek().kind == Kind::LeftParen {

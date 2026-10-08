@@ -4,8 +4,8 @@ use crate::{
     generics::{self, TypeValidator},
     lexer::Kind,
     parser::{
-        Access, Enumeration, Expr, ExprKind, Function, MatchArm, Place, Statement, StatementKind,
-        Structure,
+        Access, Enumeration, Expr, ExprKind, Function, MatchArm, MatchExprArm, Place, Statement,
+        StatementKind, Structure,
     },
     text::{MAX_STRING_BYTES, TextValue},
     types::Type,
@@ -120,6 +120,14 @@ pub fn simulate_in_world(
     Ok(runner.result)
 }
 
+fn variant_matches(pattern: Option<&str>, path: &str) -> bool {
+    // Static checking ensures nominal identity, including concrete type
+    // arguments. Pattern spelling and runtime tags then share the variant.
+    pattern.is_none_or(|pattern| {
+        pattern.rsplit_once("::").unwrap().1 == path.rsplit_once("::").unwrap().1
+    })
+}
+
 struct Runner<'a> {
     result: Simulation,
     scopes: Vec<HashMap<String, Value>>,
@@ -165,6 +173,7 @@ impl Runner<'_> {
                         Error::new(expr.location, "function does not return a value")
                     })
                 }),
+            ExprKind::Match(subject, arms) => self.eval_match(subject, arms, expr.location),
             ExprKind::Binary(left, operator, right)
                 if !matches!(operator, Kind::And | Kind::Or) =>
             {
@@ -191,7 +200,9 @@ impl Runner<'_> {
             ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
             ExprKind::Text(value) => Value::Text(Rc::clone(value)),
-            ExprKind::Call(_, _, _) => unreachable!("calls are dispatched by eval"),
+            ExprKind::Call(_, _, _) | ExprKind::Match(_, _) => {
+                unreachable!("calls and matches are dispatched by eval")
+            }
             ExprKind::Variant(path, types) => {
                 self.tick(expr.location)?;
                 self.make_enum(path, types, &[], expr.location)?
@@ -658,15 +669,42 @@ impl Runner<'_> {
             cells,
         })))
     }
+    fn eval_match(
+        &mut self,
+        subject: &Expr,
+        arms: &[MatchExprArm],
+        location: Location,
+    ) -> Result<Value, Error> {
+        self.tick(location)?;
+        let Value::Enum(value) = self.eval(subject)? else {
+            unreachable!("match was type checked");
+        };
+        for arm in arms {
+            self.tick(arm.location)?;
+            if variant_matches(arm.variant.as_deref(), &value.path) {
+                self.spend(arm.location, arm.bindings.len())?;
+                let bindings = arm
+                    .bindings
+                    .iter()
+                    .zip(&value.payload)
+                    .filter(|(name, _)| name.as_str() != "_")
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                self.scopes.push(bindings);
+                let result = self.eval(&arm.value);
+                self.scopes.pop();
+                return result;
+            }
+        }
+        unreachable!("match was checked for exhaustiveness")
+    }
     fn run_match(&mut self, expr: &Expr, arms: &[MatchArm]) -> Result<Flow, Error> {
         let Value::Enum(value) = self.eval(expr)? else {
             unreachable!("match was type checked");
         };
         for arm in arms {
             self.tick(arm.location)?;
-            if arm.variant.as_ref().is_none_or(|path| {
-                path.rsplit_once("::").unwrap().1 == value.path.rsplit_once("::").unwrap().1
-            }) {
+            if variant_matches(arm.variant.as_deref(), &value.path) {
                 self.spend(arm.location, arm.bindings.len())?;
                 let bindings = arm
                     .bindings

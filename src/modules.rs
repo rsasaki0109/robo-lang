@@ -334,6 +334,15 @@ impl Resolver<'_> {
                     self.expr(value)?;
                 }
             }
+            ExprKind::Match(subject, arms) => {
+                self.expr(subject)?;
+                for arm in arms {
+                    if let Some(path) = &mut arm.variant {
+                        self.symbol(path, arm.location)?;
+                    }
+                    self.expr(&mut arm.value)?;
+                }
+            }
             ExprKind::Array(values) => {
                 for value in values {
                     self.expr(value)?;
