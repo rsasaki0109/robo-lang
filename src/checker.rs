@@ -684,6 +684,33 @@ impl Checker<'_> {
             }
             return Ok(Type::String);
         }
+        if matches!(name, "push" | "pop") {
+            let count = if name == "push" { 2 } else { 1 };
+            if arguments.len() != count {
+                return Err(Error::new(
+                    location,
+                    format!("{name} expects {count} arguments"),
+                ));
+            }
+            let Type::Array(inner) = self.expr(&arguments[0], None)? else {
+                return Err(Error::new(
+                    arguments[0].location,
+                    format!("{name} requires an array"),
+                ));
+            };
+            if arguments[0].target_path().is_none() {
+                return Err(Error::new(
+                    arguments[0].location,
+                    format!("{name} requires a writable array variable, field, or element"),
+                ));
+            }
+            return if name == "push" {
+                self.expr(&arguments[1], Some(&inner))?;
+                Ok(Type::Void)
+            } else {
+                Ok(*inner)
+            };
+        }
         let program = self.program;
         if let Some((enum_name, _)) = name.rsplit_once("::") {
             if program.enumerations.contains_key(enum_name) {

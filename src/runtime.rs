@@ -404,6 +404,9 @@ impl Runner<'_> {
             self.spend(location, text.len().div_ceil(64))?;
             return Ok(Some(Value::Text(Rc::new(TextValue::new(text, location)?))));
         }
+        if matches!(name, "push" | "pop") {
+            return self.change_array(name, arguments, location);
+        }
         if let Some((enum_name, _)) = name.rsplit_once("::") {
             if self.enumerations.contains_key(enum_name) {
                 return self.make_enum(name, arguments, location).map(Some);
@@ -660,15 +663,87 @@ impl Runner<'_> {
         }
         Ok(Flow::Next)
     }
-    fn assign(&mut self, place: &Place, expr: &Expr, location: Location) -> Result<(), Error> {
-        let mut root = self
-            .scopes
+    fn read_variable(&self, name: &str, location: Location) -> Result<Value, Error> {
+        self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(&place.name))
+            .find_map(|scope| scope.get(name))
             .cloned()
-            .ok_or_else(|| Error::new(location, format!("undefined variable '{}'", place.name)))?;
-        let mut target = root.clone();
+            .ok_or_else(|| Error::new(location, format!("undefined variable '{name}'")))
+    }
+
+    fn change_array(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        location: Location,
+    ) -> Result<Option<Value>, Error> {
+        let (root_name, accesses) = arguments[0].target_path().unwrap();
+        let mut target = self.read_variable(root_name, arguments[0].location)?;
+        let mut path = Vec::new();
+        // Resolve and validate indices exactly once, before the added value.
+        for access in accesses {
+            self.tick(access.location)?;
+            match (&access.kind, target) {
+                (ExprKind::Field(_, name), Value::Struct(record)) => {
+                    target = record.fields[name].clone();
+                    path.push(ResolvedAccess::Field(name.clone(), access.location));
+                }
+                (ExprKind::Index(_, index), Value::Array(array)) => {
+                    let offset =
+                        checked_index(self.number(index)?, array.values.len(), index.location)?;
+                    target = array.values[offset].clone();
+                    path.push(ResolvedAccess::Index(offset, index.location));
+                }
+                _ => unreachable!("array target was type checked"),
+            }
+        }
+        drop(target);
+        let added = if name == "push" {
+            Some(self.eval(&arguments[1])?)
+        } else {
+            None
+        };
+        // Argument evaluation can pop/push this same variable. Reload its
+        // current value and recheck the cached path before committing a change.
+        let (mut root, target) = self.current_target(root_name, &path, arguments[0].location)?;
+        let Value::Array(mut array) = target else {
+            unreachable!("array target was type checked")
+        };
+        if let Some(value) = &added {
+            if array.values.len() >= 10_000 {
+                return Err(Error::new(location, "array exceeds 10000 elements"));
+            }
+            if array.cells.saturating_add(value.cells()) > MAX_VALUE_CELLS {
+                return Err(Error::new(location, "aggregate value exceeds 100000 cells"));
+            }
+        } else if array.values.is_empty() {
+            return Err(Error::new(location, "cannot pop an empty array"));
+        }
+        self.spend(location, array.values.len())?;
+        let value = Rc::make_mut(&mut array);
+        let removed = if let Some(added) = added {
+            value.cells += added.cells();
+            value.values.push(added);
+            None
+        } else {
+            let removed = value.values.pop().unwrap();
+            value.cells -= removed.cells();
+            Some(removed)
+        };
+        self.update(&mut root, &path, Value::Array(array))?;
+        let scope = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find(|scope| scope.contains_key(root_name))
+            .unwrap();
+        scope.insert(root_name.to_owned(), root);
+        Ok(removed)
+    }
+
+    fn assign(&mut self, place: &Place, expr: &Expr, location: Location) -> Result<(), Error> {
+        let mut target = self.read_variable(&place.name, location)?;
         let mut path = Vec::new();
         for access in &place.accesses {
             match access {
@@ -692,7 +767,9 @@ impl Runner<'_> {
                 }
             }
         }
+        drop(target);
         let value = self.eval(expr)?;
+        let (mut root, _) = self.current_target(&place.name, &path, location)?;
         self.update(&mut root, &path, value)?;
         let scope = self
             .scopes
@@ -702,6 +779,28 @@ impl Runner<'_> {
             .unwrap();
         scope.insert(place.name.clone(), root);
         Ok(())
+    }
+    fn current_target(
+        &self,
+        name: &str,
+        path: &[ResolvedAccess],
+        location: Location,
+    ) -> Result<(Value, Value), Error> {
+        let root = self.read_variable(name, location)?;
+        let mut target = root.clone();
+        for access in path {
+            target = match (access, target) {
+                (ResolvedAccess::Field(name, _), Value::Struct(record)) => {
+                    record.fields[name].clone()
+                }
+                (ResolvedAccess::Index(offset, location), Value::Array(array)) => {
+                    let offset = checked_index(*offset as f64, array.values.len(), *location)?;
+                    array.values[offset].clone()
+                }
+                _ => unreachable!("target was type checked"),
+            };
+        }
+        Ok((root, target))
     }
     fn update(
         &mut self,

@@ -21,6 +21,62 @@ fn stdin_run(args: &[&str], source: &str) -> Output {
 }
 
 #[test]
+fn sensor_history_example_checks_and_exports_the_returned_robot() {
+    let path = format!("{}/examples/history.robo", env!("CARGO_MANIFEST_DIR"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{:?}", check.stderr);
+    let scratch = Scratch::new();
+    let destination = scratch.file("history.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &destination, &path])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("保存した履歴: 5"));
+    assert!(text.contains("final: x=0.000 y=0.000 heading=0.000 time=4.000"));
+    assert!(
+        std::fs::read_to_string(destination)
+            .unwrap()
+            .contains("最新位置: 1m / 時刻: 2s")
+    );
+}
+
+#[test]
+fn check_mode_validates_array_mutations_but_leaves_empty_pop_to_runtime() {
+    for source in [
+        "let values = [1m]; push(values, 1s);",
+        "pop([1]);",
+        "let values = [1]; print(push(values, 2));",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .starts_with("-:1:")
+        );
+    }
+    let source = "let values: [number] = []; pop(values);";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let scratch = Scratch::new();
+    let destination = scratch.file("empty-pop.html");
+    let output = stdin_run(&["--html", &destination], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("cannot pop an empty array")
+    );
+    assert!(!std::path::Path::new(&destination).exists());
+}
+
+#[test]
 fn iterable_task_example_checks_and_exports_a_completed_mission() {
     let path = format!("{}/examples/tasks.robo", env!("CARGO_MANIFEST_DIR"));
     let check = Command::new(env!("CARGO_BIN_EXE_robo"))

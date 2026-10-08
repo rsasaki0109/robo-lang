@@ -91,6 +91,27 @@ pub(crate) struct Expr {
     height: usize,
 }
 
+impl Expr {
+    /// A writable variable and its field/index expressions, ordered from root.
+    pub fn target_path(&self) -> Option<(&str, Vec<&Expr>)> {
+        let mut base = self;
+        let mut accesses = Vec::new();
+        loop {
+            match &base.kind {
+                ExprKind::Variable(name) => {
+                    accesses.reverse();
+                    return Some((name, accesses));
+                }
+                ExprKind::Field(inner, _) | ExprKind::Index(inner, _) => {
+                    accesses.push(base);
+                    base = inner;
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum ExprKind {
     Number(f64),

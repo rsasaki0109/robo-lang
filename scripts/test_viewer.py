@@ -229,6 +229,33 @@ def main():
             tasks.screenshot(path=str(args.screenshots / "tasks.png"), full_page=True)
         print("PASS: for task iteration, skipped waits, early finish, and obstacle stops preserve playback")
 
+        history = load("history", Path("examples/history.robo"))
+        assert history.locator("#x").inner_text() == "0.000 m"
+        assert history.locator("#elapsed").inner_text() == "4.000 s"
+        log = history.locator("#log").inner_text()
+        assert "R-01 🤖 / 計測数: 5" in log
+        assert "最新位置: 1m / 時刻: 2s" in log
+        assert "保存した履歴: 5" in log and "帰還: 0m" in log
+        history_data = json.loads(history.locator("#simulation-data").text_content())
+        assert len(history_data["frames"]) == 10
+        seek(history, 5)
+        assert history.locator("#x").inner_text() == "1.000 m"
+        assert history.locator("#elapsed").inner_text() == "2.000 s"
+        seek(history, 6)
+        assert history.locator("#x").inner_text() == "0.750 m"
+        assert history.locator("#action").inner_text() == "move(-0.250m)"
+        seek(history, 9)
+        assert history.locator("#x").inner_text() == "0.000 m"
+        blocked_history = load("history-blocked", Path("examples/history.robo"), ("--obstacle", "1", "-1", "1.1", "1"))
+        assert blocked_history.locator("#x").inner_text() == "0.000 m"
+        assert blocked_history.locator("#elapsed").inner_text() == "2.000 s"
+        assert "保存した履歴: 3" in blocked_history.locator("#log").inner_text()
+        finite_geometry(history)
+        finite_geometry(blocked_history)
+        if args.screenshots:
+            history.screenshot(path=str(args.screenshots / "history.png"), full_page=True)
+        print("PASS: growing sensor history, copied snapshots, and popped return steps preserve playback")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

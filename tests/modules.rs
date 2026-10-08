@@ -22,6 +22,61 @@ fn compile(entry: &str, files: &[(&str, &str)]) -> Result<Program, Error> {
 }
 
 #[test]
+fn imported_array_mutations_preserve_nominal_types_and_parameter_copies() {
+    let program = compile(
+        r#"import "history" as history;
+        let readings: [history::Sample] = []; let grown = history::add(readings);
+        print(len(readings)); print(pop(grown).x); print(len(grown));"#,
+        &[(
+            "history",
+            "struct Sample { x: distance }
+        fn add(values: [Sample]) -> [Sample] { push(values, Sample(x: 50cm)); return values; }",
+        )],
+    )
+    .unwrap();
+    assert_eq!(simulate(&program, 1000).unwrap().output, ["0", "0.5m", "0"]);
+}
+
+#[test]
+fn imported_array_mutation_errors_keep_the_correct_source() {
+    for source in [
+        "fn unused() { let values = [1m]; push(values, 1s); }",
+        "fn unused() { pop([1]); }",
+    ] {
+        assert_eq!(
+            compile(r#"import "bad" as bad;"#, &[("bad", source)])
+                .unwrap_err()
+                .source
+                .as_deref(),
+            Some("bad")
+        );
+    }
+    let program = compile(
+        r#"import "bad" as bad; bad::run();"#,
+        &[(
+            "bad",
+            "fn run() { let values: [number] = [];\n pop(values);\n}",
+        )],
+    )
+    .unwrap();
+    let error = simulate(&program, 100).unwrap_err();
+    assert_eq!(error.source.as_deref(), Some("bad"));
+    assert_eq!(error.location.line, 2);
+    let program = compile(
+        r#"import "bad" as bad; let values: [number] = []; push(values, bad::fail());"#,
+        &[("bad", "fn fail() -> number { return 1 / 0; }")],
+    )
+    .unwrap();
+    assert_eq!(
+        simulate(&program, 100).unwrap_err().source.as_deref(),
+        Some("bad")
+    );
+    for alias in ["push", "pop"] {
+        assert!(compile(&format!("import \"empty\" as {alias};"), &[("empty", "")]).is_err());
+    }
+}
+
+#[test]
 fn imported_for_loops_resolve_sources_body_constructors_and_enum_patterns() {
     let program = compile(
         r#"import "route" as route;

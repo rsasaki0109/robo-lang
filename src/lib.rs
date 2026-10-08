@@ -61,6 +61,16 @@
 //! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.75);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! Collect typed sensor data and take the most recent reading:
+//! ```
+//! let program = robo_lang::parse(
+//!     "let history: [distance] = [];
+//!      move(50cm); push(history, position_x());
+//!      let latest: distance = pop(history); print(latest);"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.output.last().unwrap(), "0.5m");
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
 mod lexer;
