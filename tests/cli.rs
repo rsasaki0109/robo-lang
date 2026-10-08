@@ -21,6 +21,68 @@ fn stdin_run(args: &[&str], source: &str) -> Output {
 }
 
 #[test]
+fn iterable_task_example_checks_and_exports_a_completed_mission() {
+    let path = format!("{}/examples/tasks.robo", env!("CARGO_MANIFEST_DIR"));
+    let check = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--check", &path])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{:?}", check.stderr);
+    let scratch = Scratch::new();
+    let destination = scratch.file("tasks.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &destination, &path])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("点検完了"));
+    assert!(!text.contains("追加作業"));
+    assert!(text.contains("final: x=1.500 y=0.000 heading=0.000 time=3.500"));
+    assert!(
+        std::fs::read_to_string(destination)
+            .unwrap()
+            .contains("点検B: 1.5m")
+    );
+}
+
+#[test]
+fn check_mode_validates_for_sources_bindings_scopes_and_skipped_bodies() {
+    for source in [
+        "for value in 1 {}",
+        "for value in [1m] { wait(value); }",
+        "for value in [1] {} print(value);",
+        "for character in \"\" { move(character); }",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .starts_with("-:1:")
+        );
+    }
+    let source = "for value in [1, 2, 3] {}";
+    assert!(
+        stdin_run(&["--check", "--max-steps", "1"], source)
+            .status
+            .success()
+    );
+    let scratch = Scratch::new();
+    let destination = scratch.file("budget.html");
+    let output = stdin_run(&["--max-steps", "7", "--html", &destination], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("execution step limit exceeded")
+    );
+    assert!(!std::path::Path::new(&destination).exists());
+}
+
+#[test]
 fn file_execution_reports_robot_state() {
     let output = Command::new(env!("CARGO_BIN_EXE_robo"))
         .arg(format!(

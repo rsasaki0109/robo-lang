@@ -73,6 +73,7 @@ pub(crate) enum StatementKind {
     Assign(Place, Expr),
     Repeat(Expr, Vec<Statement>),
     While(Expr, Vec<Statement>),
+    For(String, Expr, Vec<Statement>),
     Break,
     Continue,
     If(Expr, Vec<Statement>, Vec<Statement>),
@@ -250,6 +251,8 @@ impl Parser {
                     | "fn"
                     | "return"
                     | "while"
+                    | "for"
+                    | "in"
                     | "break"
                     | "continue"
                     | "struct"
@@ -630,6 +633,13 @@ impl Parser {
                 self.expect(Kind::LeftBrace, "'{'")?;
                 StatementKind::While(condition, self.block(depth + 1)?)
             }
+            "for" => {
+                let variable = self.name()?;
+                self.expect(Kind::Name("in".into()), "'in'")?;
+                let values = self.expr(0, 0)?;
+                self.expect(Kind::LeftBrace, "'{'")?;
+                StatementKind::For(variable, values, self.block(depth + 1)?)
+            }
             "break" | "continue" => {
                 self.expect(Kind::Semicolon, "';'")?;
                 if name == "break" {
@@ -675,7 +685,7 @@ impl Parser {
                 self.expect(Kind::Semicolon, "';'")?;
                 StatementKind::Return(value)
             }
-            "else" | "true" | "false" => {
+            "else" | "true" | "false" | "in" => {
                 return Err(Error::new(
                     token.location,
                     "expected statement, found reserved keyword",

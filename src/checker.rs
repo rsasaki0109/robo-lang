@@ -285,6 +285,23 @@ impl Checker<'_> {
                     self.expr(expr, Some(&Type::Boolean))?;
                     self.block(body, return_type, loop_depth + 1)?;
                 }
+                StatementKind::For(name, expr, body) => {
+                    let kind = match self.expr(expr, None)? {
+                        Type::Array(inner) => *inner,
+                        Type::String => Type::String,
+                        _ => {
+                            return Err(Error::new(
+                                expr.location,
+                                "for requires an array or string",
+                            ));
+                        }
+                    };
+                    self.scopes
+                        .push([(name.clone(), kind)].into_iter().collect());
+                    let result = self.validate(body, return_type, loop_depth + 1);
+                    self.scopes.pop();
+                    result?;
+                }
                 StatementKind::Break | StatementKind::Continue => {
                     if loop_depth == 0 {
                         return Err(Error::new(

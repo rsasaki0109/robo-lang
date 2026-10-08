@@ -11,6 +11,13 @@ pub(crate) struct TextValue {
 }
 
 impl TextValue {
+    pub fn from_character(character: char) -> Self {
+        Self {
+            text: character.to_string(),
+            characters: 1,
+        }
+    }
+
     pub fn new(text: String, location: Location) -> Result<Self, Error> {
         if text.len() > MAX_STRING_BYTES {
             return Err(Error::new(location, "string exceeds 65536 UTF-8 bytes"));

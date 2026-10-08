@@ -22,6 +22,65 @@ fn compile(entry: &str, files: &[(&str, &str)]) -> Result<Program, Error> {
 }
 
 #[test]
+fn imported_for_loops_resolve_sources_body_constructors_and_enum_patterns() {
+    let program = compile(
+        r#"import "route" as route;
+        for point in route::points() { route::visit(point); }
+        route::run(); print(route::sum([1, 2]));"#,
+        &[("route", r#"struct Point { x: distance }
+        enum Task { Travel(Point), Skip }
+        fn points() -> [Point] { return [Point(x: 50cm), Point(x: 1m)]; }
+        fn visit(point: Point) { move(point.x); }
+        fn run() { for point in points() {
+            let task = Task::Travel(Point(x: point.x));
+            match task { Task::Travel(target) => { visit(target); }, Task::Skip => { continue; } }
+        } }
+        fn sum(values: [number]) -> number { let sum = 0; for value in values { sum = sum + value; } return sum; }"#)],
+    ).unwrap();
+    let result = simulate(&program, 1000).unwrap();
+    assert_eq!(result.robot.x, 3.0);
+    assert_eq!(result.output.last().unwrap(), "3");
+    assert!(
+        result
+            .frames
+            .iter()
+            .skip(1)
+            .all(|frame| frame.source.as_deref() == Some("route"))
+    );
+}
+
+#[test]
+fn imported_for_type_and_runtime_errors_keep_module_sources() {
+    for source in [
+        "fn unused() { for value in 1 {} }",
+        "fn unused() { for value in [1m] { wait(value); } }",
+    ] {
+        let error = compile(r#"import "route" as route;"#, &[("route", source)]).unwrap_err();
+        assert_eq!(error.source.as_deref(), Some("route"));
+    }
+    let program = compile(
+        r#"import "route" as route; route::run();"#,
+        &[(
+            "route",
+            "fn run() { for value in [1] {\n print(1 / 0);\n} }",
+        )],
+    )
+    .unwrap();
+    let error = simulate(&program, 1000).unwrap_err();
+    assert_eq!(error.source.as_deref(), Some("route"));
+    assert_eq!(error.location.line, 2);
+    let program = compile(
+        r#"import "route" as route; for value in route::fail() {}"#,
+        &[("route", "fn fail() -> [number] { return [1 / 0]; }")],
+    )
+    .unwrap();
+    assert_eq!(
+        simulate(&program, 1000).unwrap_err().source.as_deref(),
+        Some("route")
+    );
+}
+
+#[test]
 fn imported_functions_records_and_enums_preserve_string_types() {
     let program = compile(
         r#"import "labels" as log;

@@ -207,6 +207,28 @@ def main():
             strings.screenshot(path=str(args.screenshots / "strings.png"), full_page=True)
         print("PASS: typed Unicode task logs and sensor conversions preserve playback")
 
+        tasks = load("tasks", Path("examples/tasks.robo"))
+        assert tasks.locator("#x").inner_text() == "1.500 m"
+        assert tasks.locator("#elapsed").inner_text() == "3.500 s"
+        assert "点検完了" in tasks.locator("#log").inner_text()
+        assert "追加作業" not in tasks.locator("#log").inner_text()
+        task_data = json.loads(tasks.locator("#simulation-data").text_content())
+        assert len(task_data["frames"]) == 5
+        seek(tasks, 3)
+        assert tasks.locator("#action").inner_text() == "wait(0.500s)"
+        assert tasks.locator("#x").inner_text() == "0.500 m"
+        assert tasks.locator("#elapsed").inner_text() == "1.500 s"
+        seek(tasks, 4)
+        assert tasks.locator("#x").inner_text() == "1.500 m"
+        blocked = load("tasks-blocked", Path("examples/tasks.robo"), ("--obstacle", "1", "-1", "1.1", "1"))
+        assert blocked.locator("#x").inner_text() == "0.500 m"
+        assert "停止: 点検B" in blocked.locator("#log").inner_text()
+        finite_geometry(tasks)
+        finite_geometry(blocked)
+        if args.screenshots:
+            tasks.screenshot(path=str(args.screenshots / "tasks.png"), full_page=True)
+        print("PASS: for task iteration, skipped waits, early finish, and obstacle stops preserve playback")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

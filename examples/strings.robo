@@ -18,13 +18,10 @@ let tasks: [Task] = [
     Task(name: "仕上げ", distance: 50cm),
 ];
 speed(50cm/s);
-let index = 0;
-while index < len(tasks) {
-    let task = tasks[index];
+for task in tasks {
     print(label(Event::Started(robot + " / " + task.name)));
     move(task.distance);
     print(label(Event::Progress(task.name, position_x())));
-    index = index + 1;
 }
 print(label(Event::Done(robot)));
 print("文字数: " + str(len(robot)));

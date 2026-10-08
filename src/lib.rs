@@ -52,6 +52,15 @@
 //! assert_eq!(robo_lang::simulate(&program, 1000)?.output, ["🤖 / 3"]);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! Iterate typed route data without maintaining an index:
+//! ```
+//! let program = robo_lang::parse(
+//!     "let route: [distance] = [25cm, 50cm];
+//!      for step in route { move(step); }"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.75);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
 mod lexer;

@@ -236,10 +236,7 @@ impl Runner<'_> {
                     checked_index_kind(offset, value.characters, index.location, "string")?;
                 self.spend(index.location, offset + 1)?;
                 let character = value.text.chars().nth(offset).unwrap();
-                Ok(Value::Text(Rc::new(TextValue::new(
-                    character.to_string(),
-                    index.location,
-                )?)))
+                Ok(Value::Text(Rc::new(TextValue::from_character(character))))
             }
             _ => unreachable!("indexing was type checked"),
         }
@@ -500,6 +497,12 @@ impl Runner<'_> {
                         Flow::Continue | Flow::Next => {}
                     }
                 },
+                StatementKind::For(name, expr, body) => {
+                    let flow = self.run_for(name, expr, body, statement.location)?;
+                    if !matches!(flow, Flow::Next) {
+                        return Ok(flow);
+                    }
+                }
                 StatementKind::Break => return Ok(Flow::Break),
                 StatementKind::Continue => return Ok(Flow::Continue),
                 StatementKind::If(expr, then_body, else_body) => {
@@ -529,6 +532,53 @@ impl Runner<'_> {
         }
         Ok(Flow::Next)
     }
+    fn run_for(
+        &mut self,
+        name: &str,
+        expr: &Expr,
+        body: &[Statement],
+        location: Location,
+    ) -> Result<Flow, Error> {
+        // Retain the initial value so writes to the source use copy-on-write.
+        // Iterate text once, rather than repeatedly scanning from its start.
+        match self.eval(expr)? {
+            Value::Array(array) => {
+                self.run_for_values(name, array.values.iter().cloned(), body, location)
+            }
+            Value::Text(text) => self.run_for_values(
+                name,
+                text.text
+                    .chars()
+                    .map(|character| Value::Text(Rc::new(TextValue::from_character(character)))),
+                body,
+                location,
+            ),
+            _ => unreachable!("for source was type checked"),
+        }
+    }
+
+    fn run_for_values(
+        &mut self,
+        name: &str,
+        values: impl Iterator<Item = Value>,
+        body: &[Statement],
+        location: Location,
+    ) -> Result<Flow, Error> {
+        for value in values {
+            self.tick(location)?;
+            self.scopes
+                .push([(name.to_owned(), value)].into_iter().collect());
+            let result = self.run(body);
+            self.scopes.pop();
+            match result? {
+                flow @ Flow::Return(_) => return Ok(flow),
+                Flow::Break => break,
+                Flow::Continue | Flow::Next => {}
+            }
+        }
+        Ok(Flow::Next)
+    }
+
     fn make_enum(
         &mut self,
         path: &str,

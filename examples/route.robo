@@ -27,11 +27,9 @@ let route: [Point] = [
 ];
 route[0].x = 75cm;
 speed(50cm/s);
-let index = 0;
-while index < len(route) {
-    visit(route[index]);
+for target in route {
+    visit(target);
     let state = readings();
     print(state.position);
-    index = index + 1;
 }
 print("Data-driven route complete!");

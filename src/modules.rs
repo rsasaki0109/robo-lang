@@ -351,7 +351,9 @@ impl Resolver<'_> {
                     }
                     self.expr(expr)?;
                 }
-                StatementKind::Repeat(expr, body) | StatementKind::While(expr, body) => {
+                StatementKind::Repeat(expr, body)
+                | StatementKind::While(expr, body)
+                | StatementKind::For(_, expr, body) => {
                     self.expr(expr)?;
                     self.statements(body)?;
                 }

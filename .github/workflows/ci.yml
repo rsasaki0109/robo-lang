@@ -34,8 +34,9 @@ jobs:
         run: |
           ./target/release/robo --obstacle 2 -1 2.1 1 --html target/viewer.html examples/visualization.robo
           test -s target/viewer.html
-      - name: Run data route and export HTML
+      - name: Check and run iterable data route
         run: |
+          ./target/release/robo --check examples/route.robo
           ./target/release/robo --html target/route.html examples/route.robo
           test -s target/route.html
       - name: Check and run modular route
@@ -54,6 +55,12 @@ jobs:
           ./target/release/robo --check examples/strings.robo
           ./target/release/robo --html target/strings.html examples/strings.robo
           test -s target/strings.html
+      - name: Check and run iterable tasks
+        run: |
+          ./target/release/robo --check examples/tasks.robo
+          ./target/release/robo --html target/tasks.html examples/tasks.robo
+          ./target/release/robo --obstacle 1 -1 1.1 1 examples/tasks.robo
+          test -s target/tasks.html
       - name: Upload sample viewer
         uses: actions/upload-artifact@v4
         with:
@@ -64,5 +71,6 @@ jobs:
             target/modules.html
             target/states.html
             target/strings.html
+            target/tasks.html
           if-no-files-found: error
           retention-days: 14
