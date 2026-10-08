@@ -1,6 +1,6 @@
 /// Static types and the supported dimensional arithmetic shared by checking
 /// and execution. Quantity values use metres, seconds, degrees, and m/s.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Type {
     Number,
     Boolean,
@@ -9,11 +9,15 @@ pub(crate) enum Type {
     Duration,
     Angle,
     Speed,
+    Struct(String),
+    Array(Box<Type>),
 }
 
 impl Type {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
+            Self::Struct(name) => return name.clone(),
+            Self::Array(inner) => return format!("[{}]", inner.name()),
             Self::Number => "number",
             Self::Boolean => "boolean",
             Self::Void => "no return value",
@@ -22,13 +26,17 @@ impl Type {
             Self::Angle => "angle",
             Self::Speed => "speed",
         }
+        .into()
     }
 
-    pub fn numeric(self) -> bool {
-        !matches!(self, Self::Boolean | Self::Void)
+    pub fn numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Number | Self::Distance | Self::Duration | Self::Angle | Self::Speed
+        )
     }
 
-    pub fn suffix(self) -> &'static str {
+    pub fn suffix(&self) -> &'static str {
         match self {
             Self::Distance => "m",
             Self::Duration => "s",
@@ -38,18 +46,18 @@ impl Type {
         }
     }
 
-    pub fn multiply(self, other: Self) -> Option<Self> {
+    pub fn multiply(&self, other: &Self) -> Option<Self> {
         match (self, other) {
-            (Self::Number, kind) | (kind, Self::Number) if kind.numeric() => Some(kind),
+            (Self::Number, kind) | (kind, Self::Number) if kind.numeric() => Some(kind.clone()),
             (Self::Speed, Self::Duration) | (Self::Duration, Self::Speed) => Some(Self::Distance),
             _ => None,
         }
     }
 
-    pub fn divide(self, other: Self) -> Option<Self> {
+    pub fn divide(&self, other: &Self) -> Option<Self> {
         match (self, other) {
             (left, right) if left == right && left.numeric() => Some(Self::Number),
-            (kind, Self::Number) if kind.numeric() => Some(kind),
+            (kind, Self::Number) if kind.numeric() => Some(kind.clone()),
             (Self::Distance, Self::Duration) => Some(Self::Speed),
             (Self::Distance, Self::Speed) => Some(Self::Duration),
             _ => None,

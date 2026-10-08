@@ -8,6 +8,18 @@
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
 //!
+//! Typed records and arrays can describe reusable robot data:
+//! ```
+//! let program = robo_lang::parse(
+//!     "struct Point { x: distance, y: distance }
+//!      let route: [Point] = [Point(x: 1m, y: 0m)];
+//!      route[0].x = 50cm;
+//!      move(route[0].x);"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.5);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
+//!
 //! Configure static obstacles and use sensor feedback:
 //! ```
 //! use robo_lang::{Obstacle, World, parse, simulate_in_world};
@@ -18,6 +30,7 @@
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
 mod builtins;
+mod checker;
 mod lexer;
 mod parser;
 mod runtime;

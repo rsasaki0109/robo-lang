@@ -2,11 +2,16 @@ use crate::{
     Error, Location, Program,
     builtins::sensor_type,
     lexer::Kind,
-    parser::{Expr, ExprKind, Function, Statement, StatementKind},
+    parser::{Access, Expr, ExprKind, Function, Statement, StatementKind, Structure},
     types::Type,
     world::{World, direction},
 };
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
+
+const MAX_VALUE_CELLS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Robot {
@@ -95,6 +100,7 @@ pub fn simulate_in_world(
         scopes: vec![HashMap::new()],
         max_steps,
         functions: &program.functions,
+        structures: &program.structures,
         call_depth: 0,
         execution_depth: 0,
         world,
@@ -108,6 +114,7 @@ struct Runner<'a> {
     scopes: Vec<HashMap<String, Value>>,
     max_steps: usize,
     functions: &'a BTreeMap<String, Function>,
+    structures: &'a BTreeMap<String, Structure>,
     call_depth: usize,
     execution_depth: usize,
     world: &'a World,
@@ -115,10 +122,13 @@ struct Runner<'a> {
 
 impl Runner<'_> {
     fn tick(&mut self, location: Location) -> Result<(), Error> {
-        if self.result.steps >= self.max_steps {
+        self.spend(location, 1)
+    }
+    fn spend(&mut self, location: Location, amount: usize) -> Result<(), Error> {
+        if amount > self.max_steps - self.result.steps {
             return Err(Error::new(location, "execution step limit exceeded"));
         }
-        self.result.steps += 1;
+        self.result.steps += amount;
         Ok(())
     }
     fn enter(&mut self, location: Location) -> Result<(), Error> {
@@ -137,17 +147,55 @@ impl Runner<'_> {
     fn eval_inner(&mut self, expr: &Expr) -> Result<Value, Error> {
         let value = match &expr.kind {
             ExprKind::Number(value) => Value::Number(*value, Type::Number),
-            ExprKind::Quantity(value, kind) => Value::Number(*value, *kind),
+            ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
             ExprKind::Call(name, arguments) => self
                 .call(name, arguments, expr.location)?
                 .ok_or_else(|| Error::new(expr.location, "function does not return a value"))?,
-            ExprKind::Variable(name) => *self
+            ExprKind::Variable(name) => self
                 .scopes
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name))
+                .cloned()
                 .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'")))?,
+            ExprKind::Array(elements) => {
+                self.tick(expr.location)?;
+                self.spend(expr.location, elements.len())?;
+                let values = elements
+                    .iter()
+                    .map(|element| self.eval(element))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let cells = cells(values.iter(), expr.location)?;
+                Value::Array(Rc::new(ArrayValue { values, cells }))
+            }
+            ExprKind::Construct(name, fields) => {
+                self.tick(expr.location)?;
+                self.spend(expr.location, fields.len())?;
+                let mut values = BTreeMap::new();
+                for (field, value) in fields {
+                    values.insert(field.clone(), self.eval(value)?);
+                }
+                let cells = cells(values.values(), expr.location)?;
+                Value::Struct(Rc::new(StructValue {
+                    name: name.clone(),
+                    fields: values,
+                    cells,
+                }))
+            }
+            ExprKind::Field(base, name) => {
+                let Value::Struct(record) = self.eval(base)? else {
+                    unreachable!()
+                };
+                record.fields[name].clone()
+            }
+            ExprKind::Index(base, index) => {
+                let Value::Array(array) = self.eval(base)? else {
+                    unreachable!()
+                };
+                let index = checked_index(self.number(index)?, array.values.len(), index.location)?;
+                array.values[index].clone()
+            }
             ExprKind::Negate(inner) => {
                 let (value, kind) = self.eval(inner)?.quantity(expr.location)?;
                 Value::Number(-value, kind)
@@ -164,8 +212,18 @@ impl Runner<'_> {
                 let left_value = self.eval(left)?;
                 let right_value = self.eval(right)?;
                 match operator {
-                    Kind::EqualEqual => Value::Boolean(left_value == right_value),
-                    Kind::NotEqual => Value::Boolean(left_value != right_value),
+                    Kind::EqualEqual | Kind::NotEqual => {
+                        self.spend(
+                            expr.location,
+                            left_value.cells().max(right_value.cells()) - 1,
+                        )?;
+                        let equal = left_value == right_value;
+                        Value::Boolean(if *operator == Kind::EqualEqual {
+                            equal
+                        } else {
+                            !equal
+                        })
+                    }
                     _ => {
                         let (left, left_kind) = left_value.quantity(expr.location)?;
                         let (right, right_kind) = right_value.quantity(expr.location)?;
@@ -174,7 +232,7 @@ impl Runner<'_> {
                             Kind::Minus => Value::Number(left - right, left_kind),
                             Kind::Star => Value::Number(
                                 left * right,
-                                left_kind.multiply(right_kind).ok_or_else(|| {
+                                left_kind.multiply(&right_kind).ok_or_else(|| {
                                     Error::new(
                                         expr.location,
                                         "unsupported dimensional multiplication",
@@ -186,7 +244,7 @@ impl Runner<'_> {
                             }
                             Kind::Slash => Value::Number(
                                 left / right,
-                                left_kind.divide(right_kind).ok_or_else(|| {
+                                left_kind.divide(&right_kind).ok_or_else(|| {
                                     Error::new(expr.location, "unsupported dimensional division")
                                 })?,
                             ),
@@ -200,7 +258,7 @@ impl Runner<'_> {
                 }
             }
         };
-        if let Value::Number(number, _) = value {
+        if let Value::Number(number, _) = &value {
             if !number.is_finite() {
                 return Err(Error::new(
                     expr.location,
@@ -243,6 +301,19 @@ impl Runner<'_> {
                 _ => unreachable!(),
             };
             return Ok(Some(Value::Number(value, kind)));
+        }
+        if name == "len" {
+            let Value::Array(array) = self.eval(&arguments[0])? else {
+                unreachable!()
+            };
+            return Ok(Some(Value::Number(array.values.len() as f64, Type::Number)));
+        }
+        if self.structures.contains_key(name) {
+            return Ok(Some(Value::Struct(Rc::new(StructValue {
+                name: name.into(),
+                fields: BTreeMap::new(),
+                cells: 1,
+            }))));
         }
         if self.call_depth >= 64 {
             return Err(Error::new(location, "function call depth exceeds 64"));
@@ -292,21 +363,59 @@ impl Runner<'_> {
         for statement in statements {
             self.tick(statement.location)?;
             match &statement.kind {
-                StatementKind::Let(name, expr) => {
+                StatementKind::Let(name, _, expr) => {
                     let value = self.eval(expr)?;
                     self.scopes.last_mut().unwrap().insert(name.clone(), value);
                 }
-                StatementKind::Assign(name, expr) => {
+                StatementKind::Assign(place, expr) => {
+                    let mut root = self
+                        .scopes
+                        .iter()
+                        .rev()
+                        .find_map(|scope| scope.get(&place.name))
+                        .cloned()
+                        .ok_or_else(|| {
+                            Error::new(
+                                statement.location,
+                                format!("undefined variable '{}'", place.name),
+                            )
+                        })?;
+                    let mut target = root.clone();
+                    let mut path = Vec::new();
+                    for access in &place.accesses {
+                        match access {
+                            Access::Field(name, location) => {
+                                self.tick(*location)?;
+                                let Value::Struct(record) = target else {
+                                    unreachable!()
+                                };
+                                target = record.fields[name].clone();
+                                path.push(ResolvedAccess::Field(name.clone(), *location));
+                            }
+                            Access::Index(index, location) => {
+                                self.tick(*location)?;
+                                let Value::Array(array) = target else {
+                                    unreachable!()
+                                };
+                                let offset = checked_index(
+                                    self.number(index)?,
+                                    array.values.len(),
+                                    index.location,
+                                )?;
+                                target = array.values[offset].clone();
+                                path.push(ResolvedAccess::Index(offset, *location));
+                            }
+                        }
+                    }
                     let value = self.eval(expr)?;
+                    self.update(&mut root, &path, value)?;
                     let scope = self
                         .scopes
                         .iter_mut()
                         .rev()
-                        .find(|scope| scope.contains_key(name))
-                        .ok_or_else(|| {
-                            Error::new(statement.location, format!("undefined variable '{name}'"))
-                        })?;
-                    scope.insert(name.clone(), value);
+                        .find(|scope| scope.contains_key(&place.name))
+                        .unwrap();
+                    scope.insert(place.name.clone(), root);
                 }
                 StatementKind::Repeat(expr, body) => {
                     let count = self.number(expr)?;
@@ -351,16 +460,17 @@ impl Runner<'_> {
                 }
                 StatementKind::Command(name, expr) if name == "print" => {
                     let value = self.eval(expr)?;
-                    self.result.output.push(match value {
-                        Value::Number(number, kind) => format!("{number}{}", kind.suffix()),
-                        Value::Boolean(boolean) => boolean.to_string(),
-                    });
+                    self.spend(expr.location, value.cells() - 1)?;
+                    self.result.output.push(value.display());
                 }
                 StatementKind::Command(name, expr) => {
                     let value = self.number(expr)?;
                     self.command(name, value, statement.location)?;
                 }
                 StatementKind::PrintText(text) => self.result.output.push(text.clone()),
+                StatementKind::Evaluate(expr) => {
+                    self.eval(expr)?;
+                }
                 StatementKind::Call(name, arguments) => {
                     self.call(name, arguments, statement.location)?;
                 }
@@ -372,6 +482,33 @@ impl Runner<'_> {
             }
         }
         Ok(Flow::Next)
+    }
+    fn update(
+        &mut self,
+        target: &mut Value,
+        path: &[ResolvedAccess],
+        value: Value,
+    ) -> Result<(), Error> {
+        let Some((access, rest)) = path.split_first() else {
+            *target = value;
+            return Ok(());
+        };
+        match (access, target) {
+            (ResolvedAccess::Field(name, location), Value::Struct(record)) => {
+                self.spend(*location, record.fields.len())?;
+                let record = Rc::make_mut(record);
+                self.update(record.fields.get_mut(name).unwrap(), rest, value)?;
+                record.cells = cells(record.fields.values(), *location)?;
+            }
+            (ResolvedAccess::Index(index, location), Value::Array(array)) => {
+                self.spend(*location, array.values.len())?;
+                let array = Rc::make_mut(array);
+                self.update(&mut array.values[*index], rest, value)?;
+                array.cells = cells(array.values.iter(), *location)?;
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
     }
     fn command(&mut self, name: &str, value: f64, location: Location) -> Result<(), Error> {
         let robot = &mut self.result.robot;
@@ -433,23 +570,70 @@ pub(crate) fn clean(value: f64) -> f64 {
     if value.abs() < 0.0005 { 0.0 } else { value }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Value {
     Number(f64, Type),
     Boolean(bool),
+    Array(Rc<ArrayValue>),
+    Struct(Rc<StructValue>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ArrayValue {
+    values: Vec<Value>,
+    cells: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct StructValue {
+    name: String,
+    fields: BTreeMap<String, Value>,
+    cells: usize,
 }
 
 impl Value {
+    fn cells(&self) -> usize {
+        match self {
+            Self::Array(array) => array.cells,
+            Self::Struct(record) => record.cells,
+            _ => 1,
+        }
+    }
+    fn display(&self) -> String {
+        match self {
+            Self::Number(value, kind) => format!("{value}{}", kind.suffix()),
+            Self::Boolean(value) => value.to_string(),
+            Self::Array(array) => format!(
+                "[{}]",
+                array
+                    .values
+                    .iter()
+                    .map(Value::display)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Struct(record) => format!(
+                "{}({})",
+                record.name,
+                record
+                    .fields
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {}", value.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
     fn quantity(self, location: Location) -> Result<(f64, Type), Error> {
         match self {
             Self::Number(value, kind) => Ok((value, kind)),
-            Self::Boolean(_) => Err(Error::new(location, "expected number or quantity")),
+            _ => Err(Error::new(location, "expected number or quantity")),
         }
     }
     fn number(self, location: Location) -> Result<f64, Error> {
         match self {
             Self::Number(value, _) => Ok(value),
-            Self::Boolean(_) => Err(Error::new(location, "expected number")),
+            _ => Err(Error::new(location, "expected number")),
         }
     }
 }
@@ -460,4 +644,36 @@ enum Flow {
     Break,
     Continue,
     Return(Option<Value>),
+}
+
+fn cells<'a>(values: impl Iterator<Item = &'a Value>, location: Location) -> Result<usize, Error> {
+    let mut size: usize = 1;
+    for value in values {
+        size = size.saturating_add(value.cells());
+        if size > MAX_VALUE_CELLS {
+            return Err(Error::new(location, "aggregate value exceeds 100000 cells"));
+        }
+    }
+    Ok(size)
+}
+
+fn checked_index(value: f64, length: usize, location: Location) -> Result<usize, Error> {
+    if length == 0 {
+        return Err(Error::new(location, "cannot index an empty array"));
+    }
+    if value < 0.0 || value.fract() != 0.0 || value >= length as f64 {
+        return Err(Error::new(
+            location,
+            format!(
+                "array index must be an integer from 0 to {} (length {length})",
+                length.saturating_sub(1)
+            ),
+        ));
+    }
+    Ok(value as usize)
+}
+
+enum ResolvedAccess {
+    Field(String, Location),
+    Index(usize, Location),
 }

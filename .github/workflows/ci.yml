@@ -34,10 +34,16 @@ jobs:
         run: |
           ./target/release/robo --obstacle 2 -1 2.1 1 --html target/viewer.html examples/visualization.robo
           test -s target/viewer.html
+      - name: Run data route and export HTML
+        run: |
+          ./target/release/robo --html target/route.html examples/route.robo
+          test -s target/route.html
       - name: Upload sample viewer
         uses: actions/upload-artifact@v4
         with:
           name: robo-viewer
-          path: target/viewer.html
+          path: |
+            target/viewer.html
+            target/route.html
           if-no-files-found: error
           retention-days: 14

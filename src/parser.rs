@@ -1,15 +1,35 @@
 use crate::{
     Error, Location,
-    builtins::sensor_type,
+    builtins::{is_builtin, is_command},
+    checker,
     lexer::{Kind, Token, lex},
     types::Type,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub struct Program {
     pub(crate) statements: Vec<Statement>,
     pub(crate) functions: BTreeMap<String, Function>,
+    pub(crate) structures: BTreeMap<String, Structure>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Structure {
+    pub location: Location,
+    pub fields: Vec<(String, Type)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Place {
+    pub name: String,
+    pub accesses: Vec<Access>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Access {
+    Field(String, Location),
+    Index(Expr, Location),
 }
 
 #[derive(Debug)]
@@ -28,8 +48,8 @@ pub(crate) struct Statement {
 
 #[derive(Debug)]
 pub(crate) enum StatementKind {
-    Let(String, Expr),
-    Assign(String, Expr),
+    Let(String, Option<Type>, Expr),
+    Assign(Place, Expr),
     Repeat(Expr, Vec<Statement>),
     While(Expr, Vec<Statement>),
     Break,
@@ -38,6 +58,7 @@ pub(crate) enum StatementKind {
     Command(String, Expr),
     PrintText(String),
     Call(String, Vec<Expr>),
+    Evaluate(Expr),
     Return(Option<Expr>),
 }
 
@@ -55,6 +76,10 @@ pub(crate) enum ExprKind {
     Boolean(bool),
     Variable(String),
     Call(String, Vec<Expr>),
+    Construct(String, Vec<(String, Expr)>),
+    Array(Vec<Expr>),
+    Field(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
     Negate(Box<Expr>),
     Positive(Box<Expr>),
     Not(Box<Expr>),
@@ -69,6 +94,7 @@ pub fn parse(source: &str) -> Result<Program, Error> {
     };
     let mut statements = Vec::new();
     let mut functions = BTreeMap::new();
+    let mut structures = BTreeMap::new();
     while parser.peek().kind != Kind::Eof {
         if parser.peek().kind == Kind::Name("fn".into()) {
             let (name, function) = parser.function()?;
@@ -79,31 +105,26 @@ pub fn parse(source: &str) -> Result<Program, Error> {
                 ));
             }
             functions.insert(name, function);
+        } else if parser.peek().kind == Kind::Name("struct".into()) {
+            let (name, structure) = parser.structure()?;
+            if structures.contains_key(&name) {
+                return Err(Error::new(
+                    structure.location,
+                    format!("struct '{name}' already defined"),
+                ));
+            }
+            structures.insert(name, structure);
         } else {
             statements.push(parser.statement(0)?);
         }
     }
-    validate(&statements, &mut vec![HashMap::new()], &functions, None, 0)?;
-    for (name, function) in &functions {
-        let mut scopes = vec![function.parameters.iter().cloned().collect()];
-        let returns = validate(
-            &function.body,
-            &mut scopes,
-            &functions,
-            Some(function.return_type),
-            0,
-        )?;
-        if function.return_type != Type::Void && !returns {
-            return Err(Error::new(
-                function.location,
-                format!("function '{name}' must return a value on every path"),
-            ));
-        }
-    }
-    Ok(Program {
+    let program = Program {
         statements,
         functions,
-    })
+        structures,
+    };
+    checker::check(&program)?;
+    Ok(program)
 }
 
 struct Parser {
@@ -148,6 +169,7 @@ impl Parser {
                     | "while"
                     | "break"
                     | "continue"
+                    | "struct"
             ) {
                 return Err(Error::new(
                     token.location,
@@ -162,7 +184,7 @@ impl Parser {
     fn function(&mut self) -> Result<(String, Function), Error> {
         let location = self.take().location;
         let name = self.name()?;
-        if is_command(&name) || sensor_type(&name).is_some() {
+        if is_builtin(&name) {
             return Err(Error::new(
                 location,
                 "function name conflicts with a built-in command or sensor",
@@ -181,7 +203,7 @@ impl Parser {
                     ));
                 }
                 self.expect(Kind::Colon, "':'")?;
-                let kind = self.type_name()?;
+                let kind = self.type_name(0)?;
                 parameters.push((parameter, kind));
                 if parameters.len() > 64 {
                     return Err(Error::new(
@@ -198,7 +220,7 @@ impl Parser {
         self.expect(Kind::RightParen, "')'")?;
         let return_type = if self.peek().kind == Kind::Arrow {
             self.take();
-            self.type_name()?
+            self.type_name(0)?
         } else {
             Type::Void
         };
@@ -214,20 +236,114 @@ impl Parser {
             },
         ))
     }
-    fn type_name(&mut self) -> Result<Type, Error> {
-        let token = self.take();
-        match token.kind {
-            Kind::Name(name) if name == "number" => Ok(Type::Number),
-            Kind::Name(name) if name == "bool" => Ok(Type::Boolean),
-            Kind::Name(name) if name == "distance" => Ok(Type::Distance),
-            Kind::Name(name) if name == "duration" => Ok(Type::Duration),
-            Kind::Name(name) if name == "angle" => Ok(Type::Angle),
-            Kind::Name(name) if name == "speed" => Ok(Type::Speed),
-            _ => Err(Error::new(
-                token.location,
-                "expected type 'number', 'bool', 'distance', 'duration', 'angle', or 'speed'",
-            )),
+    fn structure(&mut self) -> Result<(String, Structure), Error> {
+        let location = self.take().location;
+        let name = self.name()?;
+        if is_builtin(&name)
+            || matches!(
+                name.as_str(),
+                "number" | "bool" | "distance" | "duration" | "angle" | "speed"
+            )
+        {
+            return Err(Error::new(
+                location,
+                "struct name conflicts with a built-in name",
+            ));
         }
+        self.expect(Kind::LeftBrace, "'{'")?;
+        let mut fields = Vec::new();
+        while self.peek().kind != Kind::RightBrace {
+            let field_location = self.peek().location;
+            let field = self.name()?;
+            if fields.iter().any(|(name, _)| name == &field) {
+                return Err(Error::new(
+                    field_location,
+                    format!("duplicate field '{field}'"),
+                ));
+            }
+            self.expect(Kind::Colon, "':'")?;
+            fields.push((field, self.type_name(0)?));
+            if fields.len() > 64 {
+                return Err(Error::new(field_location, "struct exceeds 64 fields"));
+            }
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.take();
+        }
+        self.expect(Kind::RightBrace, "'}'")?;
+        Ok((name, Structure { location, fields }))
+    }
+    fn type_name(&mut self, depth: usize) -> Result<Type, Error> {
+        if depth > 32 {
+            return Err(Error::new(
+                self.peek().location,
+                "aggregate type nesting exceeds 32",
+            ));
+        }
+        if self.peek().kind == Kind::LeftBracket {
+            self.take();
+            let inner = self.type_name(depth + 1)?;
+            self.expect(Kind::RightBracket, "']'")?;
+            return Ok(Type::Array(Box::new(inner)));
+        }
+        let location = self.peek().location;
+        let name = self
+            .name()
+            .map_err(|_| Error::new(location, "expected type"))?;
+        Ok(match name.as_str() {
+            "number" => Type::Number,
+            "bool" => Type::Boolean,
+            "distance" => Type::Distance,
+            "duration" => Type::Duration,
+            "angle" => Type::Angle,
+            "speed" => Type::Speed,
+            _ => Type::Struct(name),
+        })
+    }
+    fn call_expr(&mut self, name: String, location: Location, depth: usize) -> Result<Expr, Error> {
+        let named = matches!(
+            self.tokens.get(self.cursor + 1).map(|token| &token.kind),
+            Some(Kind::Name(_))
+        ) && self
+            .tokens
+            .get(self.cursor + 2)
+            .is_some_and(|token| token.kind == Kind::Colon);
+        let (kind, height) = if named {
+            self.expect(Kind::LeftParen, "'('")?;
+            let mut fields = Vec::new();
+            loop {
+                let name = self.name()?;
+                self.expect(Kind::Colon, "':'")?;
+                fields.push((name, self.expr(0, depth + 1)?));
+                if fields.len() > 64 {
+                    return Err(Error::new(location, "constructor exceeds 64 fields"));
+                }
+                if self.peek().kind != Kind::Comma {
+                    break;
+                }
+                self.take();
+                if self.peek().kind == Kind::RightParen {
+                    break;
+                }
+            }
+            self.expect(Kind::RightParen, "')'")?;
+            let height = 1 + fields
+                .iter()
+                .map(|(_, expr)| expr.height)
+                .max()
+                .unwrap_or(0);
+            (ExprKind::Construct(name, fields), height)
+        } else {
+            let arguments = self.arguments(depth + 1)?;
+            let height = 1 + arguments.iter().map(|expr| expr.height).max().unwrap_or(0);
+            (ExprKind::Call(name, arguments), height)
+        };
+        Ok(Expr {
+            location,
+            kind,
+            height,
+        })
     }
     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, Error> {
         self.expect(Kind::LeftParen, "'('")?;
@@ -280,10 +396,16 @@ impl Parser {
         let kind = match name.as_str() {
             "let" => {
                 let variable = self.name()?;
+                let annotation = if self.peek().kind == Kind::Colon {
+                    self.take();
+                    Some(self.type_name(0)?)
+                } else {
+                    None
+                };
                 self.expect(Kind::Equal, "'='")?;
                 let expr = self.expr(0, 0)?;
                 self.expect(Kind::Semicolon, "';'")?;
-                StatementKind::Let(variable, expr)
+                StatementKind::Let(variable, annotation, expr)
             }
             "repeat" => {
                 let count = self.expr(0, 0)?;
@@ -320,10 +442,10 @@ impl Parser {
                 };
                 StatementKind::If(condition, then_body, else_body)
             }
-            "fn" => {
+            "fn" | "struct" => {
                 return Err(Error::new(
                     token.location,
-                    "functions may only be declared at top level",
+                    "functions and structs may only be declared at top level",
                 ));
             }
             "return" => {
@@ -341,11 +463,29 @@ impl Parser {
                     "expected statement, found reserved keyword",
                 ));
             }
-            _ if self.peek().kind == Kind::Equal => {
-                self.take();
+            _ if matches!(
+                self.peek().kind,
+                Kind::Equal | Kind::Dot | Kind::LeftBracket
+            ) =>
+            {
+                let mut accesses = Vec::new();
+                while matches!(self.peek().kind, Kind::Dot | Kind::LeftBracket) {
+                    let token = self.take();
+                    accesses.push(if token.kind == Kind::Dot {
+                        Access::Field(self.name()?, token.location)
+                    } else {
+                        let index = self.expr(0, 1)?;
+                        self.expect(Kind::RightBracket, "']'")?;
+                        Access::Index(index, token.location)
+                    });
+                    if accesses.len() > 128 {
+                        return Err(Error::new(token.location, "assignment nesting exceeds 128"));
+                    }
+                }
+                self.expect(Kind::Equal, "'='")?;
                 let expr = self.expr(0, 0)?;
                 self.expect(Kind::Semicolon, "';'")?;
-                StatementKind::Assign(name, expr)
+                StatementKind::Assign(Place { name, accesses }, expr)
             }
             _ => {
                 let command = if name == "print"
@@ -360,19 +500,21 @@ impl Parser {
                     };
                     self.expect(Kind::RightParen, "')'")?;
                     StatementKind::PrintText(text)
+                } else if !is_command(&name) {
+                    let expr = self.call_expr(name, token.location, 0)?;
+                    match expr.kind {
+                        ExprKind::Call(name, arguments) => StatementKind::Call(name, arguments),
+                        _ => StatementKind::Evaluate(expr),
+                    }
                 } else {
                     let mut arguments = self.arguments(0)?;
-                    if is_command(&name) {
-                        if arguments.len() != 1 {
-                            return Err(Error::new(
-                                token.location,
-                                format!("command '{name}' expects 1 argument"),
-                            ));
-                        }
-                        StatementKind::Command(name, arguments.remove(0))
-                    } else {
-                        StatementKind::Call(name, arguments)
+                    if arguments.len() != 1 {
+                        return Err(Error::new(
+                            token.location,
+                            format!("command '{name}' expects 1 argument"),
+                        ));
                     }
+                    StatementKind::Command(name, arguments.remove(0))
                 };
                 self.expect(Kind::Semicolon, "';'")?;
                 command
@@ -408,11 +550,25 @@ impl Parser {
                 height: 1,
             },
             Kind::Name(name) if self.peek().kind == Kind::LeftParen => {
-                let arguments = self.arguments(depth + 1)?;
-                let height = 1 + arguments.iter().map(|expr| expr.height).max().unwrap_or(0);
+                self.call_expr(name, token.location, depth)?
+            }
+            Kind::LeftBracket => {
+                let mut elements = Vec::new();
+                while self.peek().kind != Kind::RightBracket {
+                    elements.push(self.expr(0, depth + 1)?);
+                    if elements.len() > 10_000 {
+                        return Err(Error::new(token.location, "array exceeds 10000 elements"));
+                    }
+                    if self.peek().kind != Kind::Comma {
+                        break;
+                    }
+                    self.take();
+                }
+                self.expect(Kind::RightBracket, "']'")?;
+                let height = 1 + elements.iter().map(|expr| expr.height).max().unwrap_or(0);
                 Expr {
                     location: token.location,
-                    kind: ExprKind::Call(name, arguments),
+                    kind: ExprKind::Array(elements),
                     height,
                 }
             }
@@ -457,6 +613,31 @@ impl Parser {
             }
         };
         loop {
+            if matches!(self.peek().kind, Kind::Dot | Kind::LeftBracket) {
+                let operator = self.take();
+                let (kind, height) = if operator.kind == Kind::Dot {
+                    let field = self.name()?;
+                    let height = left.height + 1;
+                    (ExprKind::Field(Box::new(left), field), height)
+                } else {
+                    let index = self.expr(0, depth + 1)?;
+                    self.expect(Kind::RightBracket, "']'")?;
+                    let height = 1 + left.height.max(index.height);
+                    (ExprKind::Index(Box::new(left), Box::new(index)), height)
+                };
+                if height > 128 {
+                    return Err(Error::new(
+                        operator.location,
+                        "expression nesting exceeds 128",
+                    ));
+                }
+                left = Expr {
+                    kind,
+                    height,
+                    location: operator.location,
+                };
+                continue;
+            }
             let (lbp, rbp) = match self.peek().kind {
                 Kind::Or => (1, 2),
                 Kind::And => (3, 4),
@@ -488,304 +669,5 @@ impl Parser {
             return Err(Error::new(left.location, "expression nesting exceeds 128"));
         }
         Ok(left)
-    }
-}
-
-type Scopes = Vec<HashMap<String, Type>>;
-
-fn require(actual: Type, expected: Type, location: Location) -> Result<(), Error> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(Error::new(
-            location,
-            format!("expected {}, got {}", expected.name(), actual.name()),
-        ))
-    }
-}
-
-fn validate(
-    statements: &[Statement],
-    scopes: &mut Scopes,
-    functions: &BTreeMap<String, Function>,
-    return_type: Option<Type>,
-    loop_depth: usize,
-) -> Result<bool, Error> {
-    let mut returns = false;
-    for statement in statements {
-        match &statement.kind {
-            StatementKind::Let(name, expr) => {
-                let kind = validate_expr(expr, scopes, functions)?;
-                if scopes
-                    .last_mut()
-                    .unwrap()
-                    .insert(name.clone(), kind)
-                    .is_some()
-                {
-                    return Err(Error::new(
-                        statement.location,
-                        format!("variable '{name}' already declared in this scope"),
-                    ));
-                }
-            }
-            StatementKind::Assign(name, expr) => {
-                let expected = *scopes
-                    .iter()
-                    .rev()
-                    .find_map(|scope| scope.get(name))
-                    .ok_or_else(|| {
-                        Error::new(statement.location, format!("undefined variable '{name}'"))
-                    })?;
-                require(
-                    validate_expr(expr, scopes, functions)?,
-                    expected,
-                    expr.location,
-                )?;
-            }
-            StatementKind::Repeat(expr, body) => {
-                require(
-                    validate_expr(expr, scopes, functions)?,
-                    Type::Number,
-                    expr.location,
-                )?;
-                validate_block(body, scopes, functions, return_type, loop_depth + 1)?;
-            }
-            StatementKind::While(expr, body) => {
-                require(
-                    validate_expr(expr, scopes, functions)?,
-                    Type::Boolean,
-                    expr.location,
-                )?;
-                validate_block(body, scopes, functions, return_type, loop_depth + 1)?;
-            }
-            StatementKind::Break | StatementKind::Continue => {
-                if loop_depth == 0 {
-                    return Err(Error::new(
-                        statement.location,
-                        "break and continue are only allowed inside a loop in the same function",
-                    ));
-                }
-            }
-            StatementKind::If(expr, then_body, else_body) => {
-                require(
-                    validate_expr(expr, scopes, functions)?,
-                    Type::Boolean,
-                    expr.location,
-                )?;
-                let then_returns =
-                    validate_block(then_body, scopes, functions, return_type, loop_depth)?;
-                let else_returns =
-                    validate_block(else_body, scopes, functions, return_type, loop_depth)?;
-                returns |= then_returns && else_returns;
-            }
-            StatementKind::Command(name, expr) => {
-                let kind = validate_expr(expr, scopes, functions)?;
-                if name != "print" {
-                    let expected = match name.as_str() {
-                        "move" => Type::Distance,
-                        "wait" => Type::Duration,
-                        "turn" => Type::Angle,
-                        "speed" => Type::Speed,
-                        _ => unreachable!(),
-                    };
-                    if kind != Type::Number && kind != expected {
-                        return Err(Error::new(
-                            expr.location,
-                            format!(
-                                "expected number or {}, got {}",
-                                expected.name(),
-                                kind.name()
-                            ),
-                        ));
-                    }
-                }
-            }
-            StatementKind::Call(name, arguments) => {
-                validate_call(name, arguments, statement.location, scopes, functions)?;
-            }
-            StatementKind::Return(value) => {
-                let expected = return_type.ok_or_else(|| {
-                    Error::new(
-                        statement.location,
-                        "return is only allowed inside a function",
-                    )
-                })?;
-                match (expected, value) {
-                    (Type::Void, None) => {}
-                    (Type::Void, Some(_)) => {
-                        return Err(Error::new(
-                            statement.location,
-                            "function without a return type cannot return a value",
-                        ));
-                    }
-                    (_, Some(expr)) => require(
-                        validate_expr(expr, scopes, functions)?,
-                        expected,
-                        expr.location,
-                    )?,
-                    (_, None) => {
-                        return Err(Error::new(statement.location, "expected return value"));
-                    }
-                }
-                returns = true;
-            }
-            StatementKind::PrintText(_) => {}
-        }
-    }
-    Ok(returns)
-}
-
-fn validate_block(
-    body: &[Statement],
-    scopes: &mut Scopes,
-    functions: &BTreeMap<String, Function>,
-    return_type: Option<Type>,
-    loop_depth: usize,
-) -> Result<bool, Error> {
-    scopes.push(HashMap::new());
-    let result = validate(body, scopes, functions, return_type, loop_depth);
-    scopes.pop();
-    result
-}
-
-fn validate_expr(
-    expr: &Expr,
-    scopes: &Scopes,
-    functions: &BTreeMap<String, Function>,
-) -> Result<Type, Error> {
-    match &expr.kind {
-        ExprKind::Number(_) => Ok(Type::Number),
-        ExprKind::Quantity(_, kind) => Ok(*kind),
-        ExprKind::Boolean(_) => Ok(Type::Boolean),
-        ExprKind::Call(name, arguments) => {
-            let kind = validate_call(name, arguments, expr.location, scopes, functions)?;
-            if kind == Type::Void {
-                return Err(Error::new(
-                    expr.location,
-                    format!("function '{name}' does not return a value"),
-                ));
-            }
-            Ok(kind)
-        }
-        ExprKind::Variable(name) => scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name))
-            .copied()
-            .ok_or_else(|| Error::new(expr.location, format!("undefined variable '{name}'"))),
-        ExprKind::Negate(inner) | ExprKind::Positive(inner) => {
-            let kind = validate_expr(inner, scopes, functions)?;
-            require_numeric(kind, expr.location)?;
-            Ok(kind)
-        }
-        ExprKind::Not(inner) => {
-            require(
-                validate_expr(inner, scopes, functions)?,
-                Type::Boolean,
-                expr.location,
-            )?;
-            Ok(Type::Boolean)
-        }
-        ExprKind::Binary(left, operator, right) => {
-            let left_type = validate_expr(left, scopes, functions)?;
-            let right_type = validate_expr(right, scopes, functions)?;
-            match operator {
-                Kind::EqualEqual | Kind::NotEqual => {
-                    require(right_type, left_type, right.location)?;
-                    Ok(Type::Boolean)
-                }
-                Kind::And | Kind::Or => {
-                    require(left_type, Type::Boolean, left.location)?;
-                    require(right_type, Type::Boolean, right.location)?;
-                    Ok(Type::Boolean)
-                }
-                Kind::Star | Kind::Slash => {
-                    require_numeric(left_type, left.location)?;
-                    require_numeric(right_type, right.location)?;
-                    let kind = if *operator == Kind::Star {
-                        left_type.multiply(right_type)
-                    } else {
-                        left_type.divide(right_type)
-                    };
-                    kind.ok_or_else(|| {
-                        Error::new(
-                            expr.location,
-                            format!(
-                                "unsupported dimensional arithmetic between {} and {}",
-                                left_type.name(),
-                                right_type.name()
-                            ),
-                        )
-                    })
-                }
-                _ => {
-                    require_numeric(left_type, left.location)?;
-                    require_numeric(right_type, right.location)?;
-                    require(right_type, left_type, right.location)?;
-                    if matches!(
-                        operator,
-                        Kind::Less | Kind::LessEqual | Kind::Greater | Kind::GreaterEqual
-                    ) {
-                        Ok(Type::Boolean)
-                    } else {
-                        Ok(left_type)
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn is_command(name: &str) -> bool {
-    matches!(name, "move" | "turn" | "wait" | "speed" | "print")
-}
-
-fn validate_call(
-    name: &str,
-    arguments: &[Expr],
-    location: Location,
-    scopes: &Scopes,
-    functions: &BTreeMap<String, Function>,
-) -> Result<Type, Error> {
-    if let Some(kind) = sensor_type(name) {
-        if !arguments.is_empty() {
-            return Err(Error::new(
-                location,
-                format!(
-                    "sensor '{name}' expects 0 arguments, got {}",
-                    arguments.len()
-                ),
-            ));
-        }
-        return Ok(kind);
-    }
-    let function = functions
-        .get(name)
-        .ok_or_else(|| Error::new(location, format!("unknown function '{name}'")))?;
-    if arguments.len() != function.parameters.len() {
-        return Err(Error::new(
-            location,
-            format!(
-                "function '{name}' expects {} arguments, got {}",
-                function.parameters.len(),
-                arguments.len()
-            ),
-        ));
-    }
-    for (argument, (_, expected)) in arguments.iter().zip(&function.parameters) {
-        require(
-            validate_expr(argument, scopes, functions)?,
-            *expected,
-            argument.location,
-        )?;
-    }
-    Ok(function.return_type)
-}
-
-fn require_numeric(kind: Type, location: Location) -> Result<(), Error> {
-    if kind.numeric() {
-        Ok(())
-    } else {
-        Err(Error::new(location, "expected number or quantity"))
     }
 }

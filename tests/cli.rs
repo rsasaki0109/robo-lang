@@ -419,3 +419,56 @@ fn html_filesystem_errors_are_reported() {
             .contains(&destination)
     );
 }
+
+#[test]
+fn data_route_sample_runs_and_can_be_exported_as_html() {
+    let scratch = Scratch::new();
+    let destination = scratch.file("route.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+        .args(["--html", &destination])
+        .arg(format!(
+            "{}/examples/route.robo",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Data-driven route complete!"));
+    assert!(text.contains("final: x=0.000 y=0.000 heading=0.000 time=8.000"));
+    let html = std::fs::read_to_string(destination).unwrap();
+    assert!(html.contains("Point(x: 0m, y: 1m)"));
+}
+
+#[test]
+fn check_mode_validates_struct_and_array_types() {
+    for source in [
+        "struct P { x: distance } let p = P(x: 1s);",
+        "let a: [number] = [true];",
+        "let a = [1]; a[0] = true;",
+        "struct P { x: Missing }",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success(), "accepted {source}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(
+        stdin_run(&["--check"], include_str!("../examples/route.robo"))
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn check_mode_leaves_array_bounds_to_execution() {
+    let source = "let a = [1]; print(a[2]);";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let output = stdin_run(&[], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("array index")
+    );
+}
