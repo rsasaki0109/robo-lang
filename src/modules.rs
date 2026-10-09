@@ -334,6 +334,11 @@ impl Resolver<'_> {
                     self.expr(value)?;
                 }
             }
+            ExprKind::If(condition, then_value, else_value) => {
+                self.expr(condition)?;
+                self.expr(then_value)?;
+                self.expr(else_value)?;
+            }
             ExprKind::Match(subject, arms) => {
                 self.expr(subject)?;
                 for arm in arms {

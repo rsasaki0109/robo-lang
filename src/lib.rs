@@ -112,8 +112,17 @@
 //! assert_eq!(robo_lang::simulate(&program, 1000)?.robot.x, 0.5);
 //! # Ok::<(), robo_lang::Error>(())
 //! ```
+//! Conditional expressions choose a value and evaluate only one branch:
+//! ```
+//! let program = robo_lang::parse(
+//!     "let ready = true; move(if ready { 50cm } else { 0m });"
+//! )?;
+//! assert_eq!(robo_lang::simulate(&program, 100)?.robot.x, 0.5);
+//! # Ok::<(), robo_lang::Error>(())
+//! ```
 mod builtins;
 mod checker;
+mod diagnostics;
 mod generics;
 mod inference;
 mod lexer;
@@ -156,6 +165,21 @@ impl Error {
 }
 
 impl Error {
+    /// Render the diagnostic with a bounded source excerpt and a caret at the
+    /// one-based Unicode scalar column. Tabs expand to four spaces and control
+    /// characters are escaped. An invalid location leaves only the diagnostic.
+    /// This method performs no file access; pass the text named by `source`.
+    ///
+    /// ```
+    /// let source = "move(missing);";
+    /// let error = robo_lang::parse(source).unwrap_err();
+    /// assert_eq!(error.render(source),
+    ///     "1:6: undefined variable 'missing'\n1 | move(missing);\n  |      ^");
+    /// ```
+    pub fn render(&self, source_text: &str) -> String {
+        diagnostics::render(self, source_text)
+    }
+
     pub(crate) fn in_source(mut self, source: Option<&str>) -> Self {
         if self.source.is_none() {
             self.source = source.map(str::to_owned);

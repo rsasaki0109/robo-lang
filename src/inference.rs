@@ -141,6 +141,11 @@ impl Resolutions {
                     self.expr(value, source);
                 }
             }
+            ExprKind::If(condition, then_value, else_value) => {
+                self.expr(condition, source);
+                self.expr(then_value, source);
+                self.expr(else_value, source);
+            }
             ExprKind::Match(subject, arms) => {
                 self.expr(subject, source);
                 for arm in arms {

@@ -300,6 +300,45 @@ def main():
             match_values.screenshot(path=str(args.screenshots / "match-values.png"), full_page=True)
         print("PASS: match expression values, generic fallbacks, task branching, and playback")
 
+        if_values = load("if-values", Path("examples/if_values.robo"))
+        assert if_values.locator("#x").inner_text() == "0.750 m"
+        assert if_values.locator("#elapsed").inner_text() == "1.250 s"
+        log = if_values.locator("#log").inner_text()
+        assert "step: 0.5m" in log and "status: advancing" in log and "second" in log
+        if_data = json.loads(if_values.locator("#simulation-data").text_content())
+        assert len(if_data["frames"]) == 4
+        seek(if_values, 0)
+        assert if_values.locator("#x").inner_text() == "0.000 m"
+        seek(if_values, 1)
+        assert if_values.locator("#action").inner_text() == "move(0.500m)"
+        seek(if_values, 2)
+        assert if_values.locator("#x").inner_text() == "0.750 m"
+        seek(if_values, 3)
+        assert if_values.locator("#action").inner_text() == "wait(0.500s)"
+        assert "if_values.robo" in if_values.locator("#source-location").inner_text()
+        finite_geometry(if_values)
+        if args.screenshots:
+            if_values.screenshot(path=str(args.screenshots / "if-values.png"), full_page=True)
+        print("PASS: conditional expression values, else-if selection, and playback")
+
+        stdlib = load("stdlib", Path("examples/stdlib.robo"))
+        assert stdlib.locator("#x").inner_text() == "0.250 m"
+        assert stdlib.locator("#elapsed").inner_text() == "0.250 s"
+        log = stdlib.locator("#log").inner_text()
+        for text in ["empty: true", "fallback: 0m", "latest: 0.25m", "error: true", "[0.5m, 0.25m]"]:
+            assert text in log, text
+        stdlib_data = json.loads(stdlib.locator("#simulation-data").text_content())
+        assert len(stdlib_data["frames"]) == 2
+        seek(stdlib, 0)
+        assert stdlib.locator("#x").inner_text() == "0.000 m"
+        seek(stdlib, 1)
+        assert stdlib.locator("#action").inner_text() == "move(0.250m)"
+        assert "stdlib.robo" in stdlib.locator("#source-location").inner_text()
+        finite_geometry(stdlib)
+        if args.screenshots:
+            stdlib.screenshot(path=str(args.screenshots / "stdlib.png"), full_page=True)
+        print("PASS: optional array access, result fallbacks, preserved history, and playback")
+
         assert not failures, failures
         assert not requests, requests
         for page in pages:

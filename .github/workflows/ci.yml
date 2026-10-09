@@ -77,6 +77,14 @@ jobs:
           ./target/release/robo --check examples/match_values.robo
           ./target/release/robo --html target/match-values.html examples/match_values.robo
           test -s target/match-values.html
+      - name: Check and run conditional expressions and standard library
+        run: |
+          ./target/release/robo --check examples/if_values.robo
+          ./target/release/robo --html target/if-values.html examples/if_values.robo
+          ./target/release/robo --check examples/stdlib.robo
+          ./target/release/robo --html target/stdlib.html examples/stdlib.robo
+          test -s target/if-values.html
+          test -s target/stdlib.html
       - name: Upload sample viewer
         uses: actions/upload-artifact@v4
         with:
@@ -91,5 +99,7 @@ jobs:
             target/history.html
             target/generics.html
             target/match-values.html
+            target/if-values.html
+            target/stdlib.html
           if-no-files-found: error
           retention-days: 14

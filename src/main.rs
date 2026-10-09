@@ -101,10 +101,24 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("stdin: {error}"))?;
     }
     let diagnostic = |error: robo_lang::Error| {
-        if error.source.is_some() {
-            error.to_string()
+        if path == "-" {
+            format!("{path}:{}", error.render(&source))
         } else {
-            format!("{path}:{error}")
+            let name = error.source.as_deref().unwrap_or(&path);
+            let mut text = String::new();
+            // Imported errors refer to the imported file, not the entry point.
+            // Bound this best-effort read using the compiler's source budget.
+            if fs::File::open(name)
+                .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut text))
+                .is_ok()
+                && text.len() <= 16 * 1024 * 1024
+            {
+                error.render(&text)
+            } else if error.source.is_some() {
+                error.to_string()
+            } else {
+                format!("{path}:{error}")
+            }
         }
     };
     let program = if path == "-" {

@@ -174,6 +174,9 @@ impl Runner<'_> {
                     })
                 }),
             ExprKind::Match(subject, arms) => self.eval_match(subject, arms, expr.location),
+            ExprKind::If(condition, then_value, else_value) => {
+                self.eval_if(condition, then_value, else_value, expr.location)
+            }
             ExprKind::Binary(left, operator, right)
                 if !matches!(operator, Kind::And | Kind::Or) =>
             {
@@ -200,8 +203,8 @@ impl Runner<'_> {
             ExprKind::Quantity(value, kind) => Value::Number(*value, kind.clone()),
             ExprKind::Boolean(value) => Value::Boolean(*value),
             ExprKind::Text(value) => Value::Text(Rc::clone(value)),
-            ExprKind::Call(_, _, _) | ExprKind::Match(_, _) => {
-                unreachable!("calls and matches are dispatched by eval")
+            ExprKind::Call(_, _, _) | ExprKind::Match(_, _) | ExprKind::If(_, _, _) => {
+                unreachable!("calls, matches, and conditionals are dispatched by eval")
             }
             ExprKind::Variant(path, types) => {
                 self.tick(expr.location)?;
@@ -668,6 +671,21 @@ impl Runner<'_> {
             payload,
             cells,
         })))
+    }
+    fn eval_if(
+        &mut self,
+        condition: &Expr,
+        then_value: &Expr,
+        else_value: &Expr,
+        location: Location,
+    ) -> Result<Value, Error> {
+        self.tick(location)?;
+        let selected = if self.boolean(condition)? {
+            then_value
+        } else {
+            else_value
+        };
+        self.eval(selected)
     }
     fn eval_match(
         &mut self,

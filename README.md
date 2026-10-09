@@ -2,6 +2,8 @@
 
 ロボットプログラミングのためのプログラミング言語です。Rust製の字句解析器・構文解析器・インタプリタと、実機なしで実行できる2Dシミュレータを備えています。
 
+初めて使う場合は [入門](docs/tutorial.md)、構文と意味の確認には [言語仕様](docs/language.md)、共通のデータ処理には [標準ライブラリ](stdlib/README.md) を参照してください。[初期リリースの到達条件](docs/roadmap.md) も公開しています。現在は0.1.0の開発版です。
+
 ```text
 let side = 1;
 speed(0.5);
@@ -45,6 +47,8 @@ cargo run --locked --offline -- examples/tasks.robo
 cargo run --locked --offline -- examples/history.robo
 cargo run --locked --offline -- examples/generics.robo
 cargo run --locked --offline -- examples/match_values.robo
+cargo run --locked --offline -- examples/if_values.robo
+cargo run --locked --offline -- examples/stdlib.robo
 ```
 
 四角形の例の最後の出力は以下です。移動・旋回・待機ごとの状態も表示されます。
@@ -64,7 +68,15 @@ printf 'move(2); turn(90); move(1);\n' | ./target/release/robo -
 ./target/release/robo --max-steps 1000 examples/patrol.robo
 ```
 
-`--check` は構文・変数の定義・型・matchの網羅性と、ループ制御の位置を検査します。計算や移動は実行しないため、速度の値、ゼロ除算、添字の範囲、文字列連結の長さ、衝突などの実行時エラーは通常実行で検出します。世界の設定値は `--check` でも検査します。エラーは `入力名:行:列: 内容` の形で標準エラーに表示し、終了コード1を返します。成功時は終了コード0です。
+`--check` は構文・変数の定義・型・matchの網羅性と、ループ制御の位置を検査します。計算や移動は実行しないため、速度の値、ゼロ除算、添字の範囲、文字列連結の長さ、衝突などの実行時エラーは通常実行で検出します。世界の設定値は `--check` でも検査します。エラーは `入力名:行:列: 内容` に続けて、該当するソース行と `^` を標準エラーに表示し、終了コード1を返します。成功時は終了コード0です。
+
+```text
+-:1:6: undefined variable 'missing'
+1 | move(missing);
+  |      ^
+```
+
+import先のエラーはそのファイルの行を表示します。列は1から数えるUnicodeスカラー値の位置です。タブは4個の空白として表示し、制御文字をエスケープします。長い行はエラー位置の周囲120文字までに省略します。ファイルを再度読めない場合は位置とメッセージだけを表示します。
 
 ## 言語の使い方
 
@@ -75,6 +87,7 @@ printf 'move(2); turn(90); move(1);\n' | ./target/release/robo -
 | 代入 | `distance = distance + 1;` | 定義済みの変数を更新 |
 | 計算 | `move((2 + 3) * 0.5);` | `+ - * /`、括弧、単項 `+ -` |
 | 条件分岐 | `if distance > 1 { move(1); } else { wait(1); }` | 条件に応じて動作を選択 |
+| 条件の値 | `let step = if ready { 50cm } else { 0m };` | 真偽値から同じ型の結果を選択 |
 | 比較 | `distance >= 1` | `< <= > >= == !=` で比較 |
 | 論理演算 | `enabled && distance < 2` | `&&`、`||`、`!` |
 | 繰り返し | `repeat 4 { move(1); }` | 指定回数、ブロックを実行 |
@@ -174,6 +187,29 @@ print(enabled); // true
 `else` は省略でき、`else if` で複数の条件を指定できます。選ばれた分岐だけを実行します。各分岐の変数はそのブロックの中でのみ使え、外側の変数を更新する代入はブロックの終了後も残ります。実行しない分岐も構文・変数・型の検査を受けます。
 
 演算の優先順位は、高い順にフィールド・添字アクセス、単項 `+ - !`、`* /`、`+ -`、`< <= > >=`、`== !=`、`&&`、`||` です。`&&` と `||` は短絡評価を行い、左辺で結果が決まった場合は右辺を実行しません。`1 < x < 3` のような比較の連結には対応せず、`1 < x && x < 3` と書きます。大小比較は同じ型の数値・物理量・文字列同士、等価比較は同じ型同士で行います。数値の等価比較は浮動小数点数の厳密な比較です。
+
+## 値を返すif式
+
+条件から値を選び、変数・引数・戻り値・計算に使えます。
+
+```text
+fn choose<T>(condition: bool, a: T, b: T) -> T {
+    return if condition { a } else { b };
+}
+
+let step = if true { 50cm } else { 0m };
+let status = if step == 0m { "idle" } else if step < 1m { "advancing" } else { "arrived" };
+move(step);
+print(status);
+```
+
+条件は真偽値で、両枝の結果は同じ型である必要があります。各 `{ ... }` には式を1つ書き、式の後に `;` は付けません。最後の `else { 式 }` は必須です。`let`・`return` の文末には通常通り `;` を付けます。文のブロックを持つ既存のif文では `else` を省略できます。複数の文を実行して値を返す場合は関数を使ってください。
+
+型注釈や関数の引数・戻り値から、枝の空配列やジェネリック型を推論します。受け取る型がない場合も、もう一方の枝に型が分かる値があれば補えます。`if ready { [] } else { [1] }` の型は `[number]` です。両枝が `[]` の場合は注釈が必要です。選ばれない枝も型検査します。
+
+実行時は条件を一度評価してから選ばれた枝だけを評価します。`if true { 1 } else { 1 / 0 }` は `1` を返し、ゼロ除算は起きません。配列の変更やセンサーの呼び出しも選ばれた枝だけです。`else if` は内側のif式として扱い、後ろの演算やフィールド・添字アクセスはif式全体に適用します。
+
+`examples/if_values.robo` はジェネリックな選択、状態表示、配列の選択を使います。最終位置は0.75メートル、経過時間は1.25秒です。
 
 ## forループ
 
@@ -458,6 +494,23 @@ cargo run -- --html target/modules.html examples/modules/main.robo
 
 標準入力と `parse(source)` は単独のソース用で、importには対応しません。ファイルを使うライブラリ利用では `parse_file(path)` を使います。メモリ上の複数ソースは `parse_with_loader(ModuleSource { name, text }, loader)` で読み込めます。loaderは読み込む側の名前とimportパスを受け取り、ソースまたはエラーメッセージを返します。同じモジュールには必ず同じ `name` を返してください。このAPIはファイルを自動で読みません。
 
+## 標準ライブラリ
+
+`stdlib/` にRobo自身で書いた共通処理を用意しています。通常の相対importで使い、ネットワークや初期化サービスは必要ありません。
+
+```text
+import "../stdlib/option.robo" as option;
+import "../stdlib/array.robo" as array;
+
+let history: [distance] = [];
+let latest: option::Option<distance> = array::last(history);
+move(option::unwrap_or(latest, 0m));
+```
+
+このパスは `examples/` にプログラムを置く場合の例です。自分のプログラムの位置に合わせて変更してください。`Option<T>` は値の有無、`Result<T, E>` は成功または型付きエラーを表します。空の配列を `first`・`last` で参照すると `None` を返し、配列の内容は変えません。`Result::Err` は通常のデータで、実行時エラーを自動で捕捉する機能はありません。
+
+APIと型推論の注意点は [標準ライブラリの説明](stdlib/README.md)、実行例は `examples/stdlib.robo` にあります。
+
 ## 構造体と配列
 
 座標・センサー値などを構造体にまとめ、経路や計測履歴を配列で扱えます。
@@ -662,8 +715,8 @@ cargo test --locked --offline
 cargo build --release --locked --offline
 ```
 
-GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化・データ経路・モジュール分割・状態制御・作業ログ・作業巡回・計測履歴・ジェネリクス・match式のサンプルのHTML生成を設定しています。
-成功した実行の `robo-viewer` アーティファクトから、`viewer.html`、`route.html`、`modules.html`、`states.html`、`strings.html`、`tasks.html`、`history.html`、`generics.html`、`match-values.html` をダウンロードできます。保持期間は14日です。
+GitHub Actionsでも同じチェックと四角形・関数・単位付き・センサー制御サンプルの実行、可視化・データ経路・モジュール分割・状態制御・作業ログ・作業巡回・計測履歴・ジェネリクス・match式・if式・標準ライブラリのサンプルのHTML生成を設定しています。
+成功した実行の `robo-viewer` アーティファクトから、`viewer.html`、`route.html`、`modules.html`、`states.html`、`strings.html`、`tasks.html`、`history.html`、`generics.html`、`match-values.html`、`if-values.html`、`stdlib.html` をダウンロードできます。保持期間は14日です。
 
 ブラウザでの操作確認は追加の検証です。PythonのPlaywrightとChromiumがある環境では、以下で再生・シーク・表示切り替え・画面幅・大きな座標・出力文字列の扱いを検証できます。このクラウド環境では両方を使用できます。Rustの通常のビルド・テストには不要です。
 
@@ -671,12 +724,13 @@ GitHub Actionsでも同じチェックと四角形・関数・単位付き・セ
 python3 scripts/test_viewer.py --screenshots target/viewer
 ```
 
-Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/` に迂回経路・スマートフォン表示・作業ログ・作業巡回・計測履歴・ジェネリクス・match式の画像として保存します。
+Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確認するCLIを変える場合は `--robo /path/to/robo` を付けます。スクリーンショットは `target/viewer/` に迂回経路・スマートフォン表示・作業ログ・作業巡回・計測履歴・ジェネリクス・match式・if式・標準ライブラリの画像として保存します。
 
 - `src/lexer.rs`: トークン化と文字列・数値の解析
 - `src/parser.rs`: 構文解析とASTの構築
 - `src/modules.rs`: ファイルの読み込み、import・名前空間の解決、モジュールの同一性と読み込み予算
 - `src/checker.rs`: 変数スコープ・関数・構造体・enum・配列・物理量の型検査、matchの網羅性
+- `src/diagnostics.rs`: ソース行の省略・エスケープとエラー位置の表示
 - `src/runtime.rs`: 式と文の評価、実行予算、ロボット状態の更新
 - `src/types.rs`: 型・型引数の置換と対応する物理量の計算規則
 - `src/generics.rs`: 型パラメータの対応付け、型の展開・深さ・具体化数の検査
@@ -687,7 +741,9 @@ Chromiumの場所を指定する場合は `--chromium /path/to/chromium`、確�
 - `src/viewer.rs`、`src/viewer.html`: 実行結果のHTML出力とブラウザでの再生
 - `src/main.rs`: ファイル・標準入力を扱うCLI
 - `tests/`: 言語仕様とCLIの統合テスト
-- `examples/`: 四角形、渦巻き、往復巡回、距離による速度切り替え、関数、単位付き値、センサー制御、可視化、構造体・配列による経路、モジュール分割、enumによる状態制御、文字列による作業ログ、forによる作業巡回、計測履歴と帰還、ジェネリック型と関数、値を返すmatch式のサンプル
+- `examples/`: 基本文法・データ・センサー制御・モジュール・ジェネリクス・match式・if式・標準ライブラリの実行サンプル
+- `stdlib/`: `Option`・`Result` と配列の共通処理
+- `docs/`: 入門、言語仕様、初期リリースの到達条件
 - `scripts/test_viewer.py`: 任意で実行するブラウザでの検証
 
 ライブラリからは `robo_lang::parse` と `robo_lang::simulate` を使用できます。`simulate` は座標、向き、速度、経過時間、出力ログ、ステップ数、操作ごとの `frames` を返します。各 `Frame` はロボット状態、`Action`、ソース位置と任意のファイル名 `source`、記録時点のステップ数を持ちます。
@@ -718,5 +774,7 @@ std::fs::write("approach.html", html).unwrap();
 ```
 
 `World::obstacles()`、`World::sensor_range()`、`Obstacle::bounds()` で世界の設定も参照できます。履歴に合わせて、シミュレーションに使った世界を渡してください。
+
+ライブラリの `Error::render(source_text)` は該当行と `^` を付けた診断を返します。ファイルは自動で読みません。`error.source` が示すソースの文字列を渡してください。従来の `Display` は位置とメッセージのみです。
 
 今後はより多様なセンサーや動作モデル、実機用バックエンドへ拡張できます。

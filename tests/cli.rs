@@ -250,6 +250,92 @@ fn diagnostics_go_to_stderr_and_exit_with_failure() {
 }
 
 #[test]
+fn diagnostics_show_stdin_lines_carets_and_end_of_input() {
+    let output = stdin_run(&["--check"], "// first line\n\tmove(missing);");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("-:2:7: undefined variable 'missing'\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("2 |     move(missing);\n  |          ^"),
+        "{stderr}"
+    );
+    let output = stdin_run(&["--check"], "let value =");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("1 | let value =\n  |            ^")
+    );
+}
+
+#[test]
+fn conditional_expressions_are_checked_and_runtime_failures_leave_no_html() {
+    for source in [
+        "print(if 1 { 2 } else { 3 });",
+        "print(if true { 1m } else { 1s });",
+        "let value = if true { 1 };",
+    ] {
+        let output = stdin_run(&["--check"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr).unwrap().contains("1 | "));
+    }
+    let source = "print(if false { 1 } else { 1 / 0 });";
+    assert!(stdin_run(&["--check"], source).status.success());
+    let scratch = Scratch::new();
+    let destination = scratch.file("failed-if.html");
+    let output = stdin_run(&["--html", &destination], source);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!std::path::Path::new(&destination).exists());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("division by zero\n1 | print(if false"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn conditional_and_standard_library_examples_check_run_and_export_html() {
+    for (sample, final_state, log) in [
+        (
+            "if_values",
+            "final: x=0.750 y=0.000 heading=0.000 time=1.250",
+            "status: advancing",
+        ),
+        (
+            "stdlib",
+            "final: x=0.250 y=0.000 heading=0.000 time=0.250",
+            "safe fallback: 0m",
+        ),
+    ] {
+        let path = format!("{}/examples/{sample}.robo", env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            Command::new(env!("CARGO_BIN_EXE_robo"))
+                .args(["--check", &path])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let scratch = Scratch::new();
+        let destination = scratch.file(&format!("{sample}.html"));
+        let output = Command::new(env!("CARGO_BIN_EXE_robo"))
+            .args(["--html", &destination, &path])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(final_state), "{text}");
+        assert!(text.contains(log), "{text}");
+        assert!(std::fs::read_to_string(destination).unwrap().contains(log));
+    }
+}
+
+#[test]
 fn budget_option_prevents_large_empty_loops() {
     let output = stdin_run(&["--max-steps", "10"], "repeat 1000000 {}");
     assert!(!output.status.success());
@@ -562,6 +648,9 @@ fn check_mode_and_runtime_report_imported_files_and_produce_no_success_output() 
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(&format!("{helper}:2:")), "{stderr}");
         assert!(stderr.contains(expected), "{stderr}");
+        let offending = source.split('\n').nth(1).unwrap();
+        assert!(stderr.contains(&format!("2 | {offending}")), "{stderr}");
+        assert!(!stderr.contains("2 | import"), "{stderr}");
     }
 }
 

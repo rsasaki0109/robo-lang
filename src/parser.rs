@@ -141,6 +141,7 @@ pub(crate) enum ExprKind {
     Not(Box<Expr>),
     Binary(Box<Expr>, Kind, Box<Expr>),
     Match(Box<Expr>, Vec<MatchExprArm>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
 }
 
 /// Parse syntax and validate bindings and types, including unexecuted branches.
@@ -602,6 +603,35 @@ impl Parser {
         self.expect(Kind::FatArrow, "'=>'")?;
         Ok((location, variant, bindings))
     }
+    fn if_expression(&mut self, location: Location, depth: usize) -> Result<Expr, Error> {
+        let condition = Box::new(self.expr(0, depth + 1)?);
+        let then_value = self.if_value(depth)?;
+        self.expect(Kind::Name("else".into()), "'else' in if expression")?;
+        let else_value = if self.peek().kind == Kind::Name("if".into()) {
+            let nested = self.take();
+            Box::new(self.if_expression(nested.location, depth + 1)?)
+        } else {
+            self.if_value(depth)?
+        };
+        let height = 1 + condition
+            .height
+            .max(then_value.height)
+            .max(else_value.height);
+        Ok(Expr {
+            location,
+            kind: ExprKind::If(condition, then_value, else_value),
+            height,
+        })
+    }
+    fn if_value(&mut self, depth: usize) -> Result<Box<Expr>, Error> {
+        self.expect(Kind::LeftBrace, "'{' before if expression value")?;
+        let value = Box::new(self.expr(0, depth + 1)?);
+        self.expect(
+            Kind::RightBrace,
+            "'}' after if expression value (no semicolon)",
+        )?;
+        Ok(value)
+    }
     fn match_expression(&mut self, location: Location, depth: usize) -> Result<Expr, Error> {
         let subject = self.expr(0, depth + 1)?;
         self.expect(Kind::LeftBrace, "'{'")?;
@@ -714,39 +744,52 @@ impl Parser {
             .tokens
             .get(self.cursor + 2)
             .is_some_and(|token| token.kind == Kind::Colon);
-        let (kind, height) = if named {
-            self.expect(Kind::LeftParen, "'('")?;
-            let mut fields = Vec::new();
-            loop {
-                let name = self.name()?;
-                self.expect(Kind::Colon, "':'")?;
-                fields.push((name, self.expr(0, depth + 1)?));
-                if fields.len() > 64 {
-                    return Err(Error::new(location, "constructor exceeds 64 fields"));
-                }
-                if self.peek().kind != Kind::Comma {
-                    break;
-                }
-                self.take();
-                if self.peek().kind == Kind::RightParen {
-                    break;
-                }
-            }
-            self.expect(Kind::RightParen, "')'")?;
-            let height = 1 + fields
-                .iter()
-                .map(|(_, expr)| expr.height)
-                .max()
-                .unwrap_or(0);
-            (ExprKind::Construct(name, types, fields), height)
-        } else {
-            let arguments = self.arguments(depth + 1)?;
-            let height = 1 + arguments.iter().map(|expr| expr.height).max().unwrap_or(0);
-            (ExprKind::Call(name, types, arguments), height)
-        };
+        if named {
+            return self.construct_expr(name, types, location, depth);
+        }
+        let arguments = self.arguments(depth + 1)?;
+        let height = 1 + arguments.iter().map(|expr| expr.height).max().unwrap_or(0);
         Ok(Expr {
             location,
-            kind,
+            kind: ExprKind::Call(name, types, arguments),
+            height,
+        })
+    }
+    // Constructors retain field-name temporaries while descending into their
+    // values. Keep those off the frame for nested positional calls.
+    fn construct_expr(
+        &mut self,
+        name: String,
+        types: Vec<Type>,
+        location: Location,
+        depth: usize,
+    ) -> Result<Expr, Error> {
+        self.expect(Kind::LeftParen, "'('")?;
+        let mut fields = Vec::new();
+        loop {
+            let field = self.name()?;
+            self.expect(Kind::Colon, "':'")?;
+            fields.push((field, self.expr(0, depth + 1)?));
+            if fields.len() > 64 {
+                return Err(Error::new(location, "constructor exceeds 64 fields"));
+            }
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.take();
+            if self.peek().kind == Kind::RightParen {
+                break;
+            }
+        }
+        self.expect(Kind::RightParen, "')'")?;
+        let height = 1 + fields
+            .iter()
+            .map(|(_, expr)| expr.height)
+            .max()
+            .unwrap_or(0);
+        Ok(Expr {
+            location,
+            kind: ExprKind::Construct(name, types, fields),
             height,
         })
     }
@@ -969,6 +1012,7 @@ impl Parser {
                 height: 1,
             },
             Kind::Name(name) if name == "match" => self.match_expression(token.location, depth)?,
+            Kind::Name(name) if name == "if" => self.if_expression(token.location, depth)?,
             Kind::Name(name) if matches!(self.peek().kind, Kind::LeftParen | Kind::DoubleColon) => {
                 let (name, types) = self.value_path(name)?;
                 if self.peek().kind == Kind::LeftParen {

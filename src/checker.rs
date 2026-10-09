@@ -441,6 +441,33 @@ impl Checker<'_> {
         Ok(kind)
     }
 
+    fn if_expression(
+        &mut self,
+        condition: &Expr,
+        then_value: &Expr,
+        else_value: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<Type, Error> {
+        self.expr(condition, Some(&Type::Boolean))?;
+        if let Some(expected) = expected {
+            self.expr(then_value, Some(expected))?;
+            self.expr(else_value, Some(expected))?;
+            return Ok(expected.clone());
+        }
+        match self.expr(then_value, None) {
+            Ok(kind) => {
+                self.expr(else_value, Some(&kind))?;
+                Ok(kind)
+            }
+            Err(error) if inference::needs_context(&error) => {
+                let kind = self.expr(else_value, None)?;
+                self.expr(then_value, Some(&kind))?;
+                Ok(kind)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn arm_value(
         &mut self,
         expr: &Expr,
@@ -475,20 +502,35 @@ impl Checker<'_> {
         }
         // Generic calls recursively check their arguments. Keep constructor,
         // array, and operator temporaries out of that recursive stack frame.
-        let kind = if let ExprKind::Call(name, types, arguments) = &expr.kind {
-            let kind = self.call(name, types, arguments, expected, expr.location)?;
+        let kind = match &expr.kind {
+            ExprKind::Call(name, types, arguments) => {
+                self.call(name, types, arguments, expected, expr.location)?
+            }
+            ExprKind::Match(subject, arms) => self.match_expression(subject, arms, expected)?,
+            ExprKind::If(condition, then_value, else_value) => {
+                self.if_expression(condition, then_value, else_value, expected)?
+            }
+            _ => self.expr_inner(expr, expected)?,
+        };
+        self.expression_type(expr, kind, expected)
+    }
+
+    // Validation happens after recursive checking has returned. Keep its
+    // diagnostics and type-validation temporaries off the recursive frame.
+    fn expression_type(
+        &mut self,
+        expr: &Expr,
+        kind: Type,
+        expected: Option<&Type>,
+    ) -> Result<Type, Error> {
+        if let ExprKind::Call(name, _, _) = &expr.kind {
             if kind == Type::Void {
                 return Err(Error::new(
                     expr.location,
                     format!("function '{name}' does not return a value"),
                 ));
             }
-            kind
-        } else if let ExprKind::Match(subject, arms) = &expr.kind {
-            self.match_expression(subject, arms, expected)?
-        } else {
-            self.expr_inner(expr, expected)?
-        };
+        }
         self.check_type(&kind, expr.location)?;
         if let Some(expected) = expected {
             require(&kind, expected, expr.location)?;
@@ -535,8 +577,8 @@ impl Checker<'_> {
                 let (kind, _) = enum_variant(program, path, &types, expr.location)?;
                 kind
             }
-            ExprKind::Call(_, _, _) | ExprKind::Match(_, _) => {
-                unreachable!("calls and matches are dispatched by expr")
+            ExprKind::Call(_, _, _) | ExprKind::Match(_, _) | ExprKind::If(_, _, _) => {
+                unreachable!("calls, matches, and conditionals are dispatched by expr")
             }
             ExprKind::Construct(name, types, fields) => {
                 let program = self.program;
