@@ -28,7 +28,9 @@ jobs:
         run: cargo test --manifest-path web/Cargo.toml --locked --offline
       - name: Build site
         run: ./scripts/build_site.sh
-      - uses: actions/upload-pages-artifact@v3
+      # Only deployments need the site artifact; pull requests just verify the build.
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: target/site
 
