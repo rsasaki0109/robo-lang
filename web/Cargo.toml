@@ -1,0 +1,17 @@
+[package]
+name = "robo-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "WebAssembly bindings for the Robo browser playground"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+robo-lang = { path = ".." }
+
+[profile.release]
+opt-level = "s"
+lto = true

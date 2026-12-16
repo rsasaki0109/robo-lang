@@ -17,6 +17,18 @@ print("Square complete!");
 
 このプログラムは1辺1メートルの四角形を走り、元の位置・向きに戻ります。移動8秒と待機1秒で、シミュレーション上の経過時間は9秒です。
 
+## ブラウザで遊ぶ
+
+インストール不要のプレイグラウンドを GitHub Pages で公開しています: <https://rsasaki0109.github.io/robo-lang/>
+
+処理系をWebAssemblyにビルドしてブラウザ内で実行し、エディタ・サンプル・障害物の設定・軌跡の再生ビューアを1画面で使えます。「共有」ボタンでコードを含むURLを作れます。ローカルでビルドするには `wasm32-unknown-unknown` ターゲットを追加し、静的サーバーで配信します。
+
+```bash
+rustup target add wasm32-unknown-unknown
+./scripts/build_site.sh
+python3 -m http.server -d target/site 8000
+```
+
 ## 実行する
 
 Rust 1.99.0とCのリンカが必要です。Rustのバージョンは `rust-toolchain.toml` に固定しています。外部Rustクレートや追加サービスは不要です。
