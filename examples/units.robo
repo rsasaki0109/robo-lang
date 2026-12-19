@@ -1,0 +1,19 @@
+// Use physical types in function signatures and let the checker verify units.
+fn travel_time(length: distance, pace: speed) -> duration {
+    return length / pace;
+}
+
+fn square(side: distance, rotation: angle) {
+    repeat 4 {
+        move(side);
+        turn(rotation);
+    }
+}
+
+let side = 100cm;
+let pace = 50cm/s;
+speed(pace);
+square(side, 90deg);
+wait(500ms);
+print(travel_time(side, pace));
+print("Unit-checked route complete!");

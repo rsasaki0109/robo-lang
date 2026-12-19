@@ -1,0 +1,2 @@
+// Shared coordinate type. Imports refer to this same nominal type.
+struct Point { x: distance, y: distance }

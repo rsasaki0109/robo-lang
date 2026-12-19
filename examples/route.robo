@@ -1,0 +1,35 @@
+// A route is data: typed waypoints, a sensor snapshot, and reusable control.
+struct Point { x: distance, y: distance }
+struct Readings { position: Point, ahead: distance, facing: angle }
+
+fn readings() -> Readings {
+    return Readings(
+        position: Point(x: position_x(), y: position_y()),
+        ahead: distance_ahead(),
+        facing: heading(),
+    );
+}
+
+// Follow a waypoint on the X axis, then on the Y axis.
+fn visit(target: Point) {
+    turn(-heading());
+    move(target.x - position_x());
+    turn(90deg);
+    move(target.y - position_y());
+    turn(-heading());
+}
+
+let route: [Point] = [
+    Point(x: 1m, y: 0m),
+    Point(x: 1m, y: 1m),
+    Point(x: 0m, y: 1m),
+    Point(x: 0m, y: 0m),
+];
+route[0].x = 75cm;
+speed(50cm/s);
+for target in route {
+    visit(target);
+    let state = readings();
+    print(state.position);
+}
+print("Data-driven route complete!");

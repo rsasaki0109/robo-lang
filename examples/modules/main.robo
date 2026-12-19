@@ -1,0 +1,18 @@
+import "geometry.robo" as geometry;
+import "motion.robo" as motion;
+import "telemetry.robo" as telemetry;
+
+let route: [geometry::Point] = [
+    geometry::Point(x: 1m, y: 0m),
+    geometry::Point(x: 1m, y: 1m),
+    geometry::Point(x: 0m, y: 1m),
+    geometry::Point(x: 0m, y: 0m),
+];
+route[0].x = 75cm;
+speed(50cm/s);
+for target in route {
+    motion::visit(target);
+    let state = telemetry::readings();
+    print(state.position);
+}
+print("Modular route complete!");

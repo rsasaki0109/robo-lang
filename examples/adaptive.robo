@@ -1,0 +1,16 @@
+// Choose the travel speed according to the next movement's length.
+let distance = 0.5;
+repeat 4 {
+    if distance <= 1 {
+        speed(0.5);
+    } else {
+        speed(1);
+    }
+    move(distance);
+    distance = distance + 0.5;
+}
+if distance == 2.5 {
+    print("Adaptive route complete!");
+} else {
+    print("Unexpected route length");
+}

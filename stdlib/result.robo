@@ -1,0 +1,14 @@
+// Success or a typed error; errors are ordinary values, not exceptions.
+enum Result<T, E> { Ok(T), Err(E) }
+
+fn is_ok<T, E>(value: Result<T, E>) -> bool {
+    return match value { Result::Ok(_) => true, Result::Err(_) => false };
+}
+
+fn is_err<T, E>(value: Result<T, E>) -> bool {
+    return !is_ok(value);
+}
+
+fn unwrap_or<T, E>(value: Result<T, E>, fallback: T) -> T {
+    return match value { Result::Ok(item) => item, Result::Err(_) => fallback };
+}

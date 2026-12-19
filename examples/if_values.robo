@@ -1,0 +1,23 @@
+// Conditional expressions choose typed values without a temporary assignment.
+fn choose<T>(condition: bool, a: T, b: T) -> T {
+    return if condition { a } else { b };
+}
+
+let ready = true;
+let step = if ready { 50cm } else { 0m };
+print("step: " + str(step));
+move(step);
+
+let status = if position_x() == 0m {
+    "idle"
+} else if position_x() < 1m {
+    "advancing"
+} else {
+    "arrived"
+};
+print("status: " + status);
+print(choose(false, "first", "second"));
+
+let tasks: [distance] = if ready { [25cm] } else { [] };
+for travel in tasks { move(travel); }
+wait(if ready { 500ms } else { 0s });

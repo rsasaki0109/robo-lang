@@ -1,0 +1,11 @@
+import "geometry.robo" as geometry;
+
+struct Readings { position: geometry::Point, ahead: distance, facing: angle }
+
+fn readings() -> Readings {
+    return Readings(
+        position: geometry::Point(x: position_x(), y: position_y()),
+        ahead: distance_ahead(),
+        facing: heading(),
+    );
+}

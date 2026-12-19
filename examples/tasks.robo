@@ -1,0 +1,33 @@
+// Iterate typed tasks; continue skips empty waits and Finish stops the mission.
+enum Task { Travel(string, distance), Pause(duration), Finish }
+
+let tasks: [Task] = [
+    Task::Travel("点検A", 50cm),
+    Task::Pause(0ms),
+    Task::Pause(500ms),
+    Task::Travel("点検B", 1m),
+    Task::Finish,
+    Task::Travel("追加作業", 2m),
+];
+
+speed(50cm/s);
+for task in tasks {
+    match task {
+        Task::Travel(name, distance) => {
+            if distance_ahead() <= distance + 30cm {
+                print("停止: " + name + " の経路に障害物があります");
+                break;
+            }
+            move(distance);
+            print(name + ": " + str(position_x()));
+        },
+        Task::Pause(duration) => {
+            if duration == 0s { continue; }
+            wait(duration);
+        },
+        Task::Finish => {
+            print("点検完了");
+            break;
+        },
+    }
+}

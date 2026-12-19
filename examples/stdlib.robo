@@ -1,0 +1,23 @@
+import "../stdlib/option.robo" as option;
+import "../stdlib/result.robo" as result;
+import "../stdlib/array.robo" as array;
+
+let history: [distance] = [];
+print("empty: " + str(array::is_empty(history)));
+print("fallback: " + str(option::unwrap_or(array::last(history), 0m)));
+
+push(history, 50cm);
+push(history, 25cm);
+print("first: " + str(option::unwrap_or(array::first(history), 0m)));
+print("latest: " + str(option::unwrap_or(array::last(history), 0m)));
+
+let reading: result::Result<distance, string> = result::Result::Ok(
+    option::unwrap_or(array::last(history), 0m)
+);
+print("ok: " + str(result::is_ok(reading)));
+move(result::unwrap_or(reading, 0m));
+
+let failure: result::Result<distance, string> = result::Result::Err("sensor unavailable");
+print("error: " + str(result::is_err(failure)));
+print("safe fallback: " + str(result::unwrap_or(failure, 0m)));
+print(history);

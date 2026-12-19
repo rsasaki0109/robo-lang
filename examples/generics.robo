@@ -1,0 +1,39 @@
+// Infer type arguments from values and context; explicit arguments stay available.
+enum Option<T> { Some(T), None }
+struct Box<T> { value: T }
+
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn wrap<T>(value: T) -> Box<T> {
+    return Box(value: identity(value));
+}
+
+fn last<T>(values: [T]) -> Option<T> {
+    let result: Option<T> = Option::None;
+    for value in values {
+        result = Option::Some(value);
+    }
+    return result;
+}
+
+fn unwrap_or<T>(value: Option<T>, fallback: T) -> T {
+    return match value {
+        Option::Some(item) => item,
+        Option::None => fallback,
+    };
+}
+
+print(identity(42));
+print(wrap("R-01 🤖"));
+print(last([1, 2, 3]));
+print(last(["start", "ready"]));
+// An empty array without a receiving type still needs an explicit type argument.
+print(last::<distance>([]));
+print(unwrap_or(last([]), "no tasks"));
+
+// Option handles the empty case before passing a distance to the robot.
+let step = unwrap_or(last([25cm, 50cm]), 0m);
+move(step);
+print(wrap(position_x()));

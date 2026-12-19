@@ -1,0 +1,28 @@
+// Typed text for task names, robot events, and sensor logs.
+struct Task { name: string, distance: distance }
+enum Event { Started(string), Progress(string, distance), Done(string) }
+
+fn label(event: Event) -> string {
+    match event {
+        Event::Started(name) => { return "開始: " + name; },
+        Event::Progress(name, position) => {
+            return "現在位置 / " + name + ": " + str(position);
+        },
+        Event::Done(name) => { return "完了: " + name; },
+    }
+}
+
+let robot: string = "R-01 🤖";
+let tasks: [Task] = [
+    Task(name: "前進", distance: 1m),
+    Task(name: "仕上げ", distance: 50cm),
+];
+speed(50cm/s);
+for task in tasks {
+    print(label(Event::Started(robot + " / " + task.name)));
+    move(task.distance);
+    print(label(Event::Progress(task.name, position_x())));
+}
+print(label(Event::Done(robot)));
+print("文字数: " + str(len(robot)));
+print("先頭: " + robot[0]);

@@ -1,0 +1,9 @@
+// Increase the distance on each side of the path.
+let distance = 0.5;
+speed(1);
+repeat 6 {
+    move(distance);
+    turn(90);
+    distance = distance + 0.5;
+}
+print("Spiral complete!");

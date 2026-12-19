@@ -1,0 +1,9 @@
+// Travel a one-metre square at half a metre per second.
+let side = 1;
+speed(0.5);
+repeat 4 {
+    move(side);
+    turn(90);
+}
+wait(1);
+print("Square complete!");

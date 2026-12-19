@@ -1,0 +1,32 @@
+// A small state machine: move at most 2m, stopping 50cm before an obstacle.
+enum State { Idle, Moving(distance), Stopped }
+
+fn advance(remaining: distance) -> State {
+    let clearance = distance_ahead() - 50cm;
+    if remaining <= 0m || clearance <= 0m {
+        return State::Stopped;
+    }
+    let step = 25cm;
+    if remaining < step { step = remaining; }
+    if clearance < step { step = clearance; }
+    move(step);
+    return State::Moving(remaining - step);
+}
+
+let state = State::Idle;
+while true {
+    match state {
+        State::Idle => {
+            speed(50cm/s);
+            state = State::Moving(2m);
+        },
+        State::Moving(remaining) => {
+            state = advance(remaining);
+        },
+        State::Stopped => {
+            print(state);
+            print("State controller complete!");
+            break;
+        },
+    }
+}

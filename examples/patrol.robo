@@ -1,0 +1,9 @@
+// Go forward, wait, and return along the same line three times.
+let distance = 2;
+repeat 3 {
+    move(distance);
+    wait(0.25);
+    move(-distance);
+    wait(0.25);
+}
+print("Patrol complete!");

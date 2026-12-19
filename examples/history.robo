@@ -1,0 +1,31 @@
+// Grow sensor history and a return path while exploring, then retrace the path.
+struct Sample { x: distance, ahead: distance, time: duration }
+struct History { robot: string, samples: [Sample] }
+
+fn sample() -> Sample {
+    return Sample(x: position_x(), ahead: distance_ahead(), time: elapsed());
+}
+
+let history = History(robot: "R-01 🤖", samples: []);
+let return_steps: [distance] = [];
+speed(50cm/s);
+push(history.samples, sample());
+repeat 4 {
+    if distance_ahead() <= 50cm { break; }
+    move(25cm);
+    push(history.samples, sample());
+    push(return_steps, 25cm);
+}
+
+print(history.robot + " / 計測数: " + str(len(history.samples)));
+let saved = history;
+let latest = pop(history.samples);
+print("最新位置: " + str(latest.x) + " / 時刻: " + str(latest.time));
+for reading in history.samples {
+    print("履歴: " + str(reading.x) + " / 前方: " + str(reading.ahead));
+}
+while len(return_steps) > 0 {
+    move(-pop(return_steps));
+}
+print("保存した履歴: " + str(len(saved.samples)));
+print("帰還: " + str(position_x()));

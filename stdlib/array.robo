@@ -1,0 +1,18 @@
+import "option.robo" as option;
+
+// Empty arrays produce None. Accessors leave the input array unchanged.
+fn first<T>(values: [T]) -> option::Option<T> {
+    return if len(values) == 0 { option::Option::None } else { option::Option::Some(values[0]) };
+}
+
+fn last<T>(values: [T]) -> option::Option<T> {
+    return if len(values) == 0 {
+        option::Option::None
+    } else {
+        option::Option::Some(values[len(values) - 1])
+    };
+}
+
+fn is_empty<T>(values: [T]) -> bool {
+    return len(values) == 0;
+}
