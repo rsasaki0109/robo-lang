@@ -21,7 +21,7 @@ print("Square complete!");
 
 インストール不要のプレイグラウンドを GitHub Pages で公開しています: <https://rsasaki0109.github.io/robo-lang/>
 
-`main` へのpushごとに `.github/workflows/pages.yml` がサイトをビルドして `gh-pages` ブランチへ反映します。リポジトリの Settings → Pages で Source を「Deploy from a branch」、ブランチを `gh-pages` / `(root)` にしてください。
+`main` へのpushごとに `.github/workflows/pages.yml` がサイトをビルドして公開します。Settings → Pages の Source は「GitHub Actions」と「Deploy from a branch」（`gh-pages` / `(root)`）のどちらでも動きます。
 
 処理系をWebAssemblyにビルドしてブラウザ内で実行し、エディタ・サンプル・障害物の設定・軌跡の再生ビューアを1画面で使えます。「共有」ボタンでコードを含むURLを作れます。ローカルでビルドするには `wasm32-unknown-unknown` ターゲットを追加し、静的サーバーで配信します。
 
